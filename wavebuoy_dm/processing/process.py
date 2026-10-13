@@ -464,6 +464,13 @@ class csvProcess:
 
         return mainline, catenary, watch_circle
 
+    def calculate_median_center(self, dataframe: pl.DataFrame) -> tuple[float, float]:
+        
+        median_lat = dataframe.select(pl.median("LATITUDE")).item()
+        median_lon = dataframe.select(pl.median("LONGITUDE")).item()
+
+        return median_lat, median_lon
+
     def qc_watch_circle(self,
                         dataframe:pl.DataFrame,
                         deploy_lat:float,

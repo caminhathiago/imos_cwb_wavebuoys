@@ -54,6 +54,9 @@ def args_aodn_processing():
     parser.add_argument('-dqc', '--displacements-qc', dest='displacements_qc', action='store_false',
                     help="Enable qualification of raw diplacements before spectra calculations")
 
+    parser.add_argument('-emc', '--enable-median-center', dest='enable_median_center', action='store_true',
+                            help="Whether to use median center of deployment for watch circle calculations instead of DeployLat/DeployLon from metadata.")
+    
 
     vargs = parser.parse_args()
     
@@ -99,7 +102,7 @@ def args_processing_dm():
 
     parser.add_argument('-ot', '--output-type', dest='output_type', type=str, default="netcdf",
                     help="Whether to save outputs as csv or netcdf, when applicable.")
-
+    
     vargs = parser.parse_args()
 
     if not os.path.exists(vargs.log_path):

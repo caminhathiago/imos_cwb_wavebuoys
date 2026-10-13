@@ -19,7 +19,7 @@ from wavebuoy_dm.netcdf.process import ncSpectra, ncDisp, ncBulk, Process
 from wavebuoy_dm.netcdf.writer import ncWriter, ncAttrsComposer
 from wavebuoy_dm.wavebuoy import WaveBuoy
 from wavebuoy_dm.utils import IMOSLogging, args_aodn_processing, Plots
-from wavebuoy_dm.qc.qc import WaveBuoyQC, WaveBuoySpectralQC
+from wavebuoy_dm.qc.qc import WaveBuoyQC #, WaveBuoySpectralQC
 
 
 @dataclass
@@ -207,12 +207,18 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
 
     DEP_LOGGER.info(f"Mainline = {mainline} | Catenary = {catenary} | Watch Circle = {round(watch_circle,2)}")
 
+    if vargs.enable_median_center:
+        DEP_LOGGER.info(f"Calculating median center of deployment")
+        center_lat, center_lon = cp.calculate_median_center(spectra_bulk_df)
+        DEP_LOGGER.info(f"Median center = ({center_lat}, {center_lon})")
+    else:
+        center_lat, center_lon = s.DeployLat, s.DeployLon
 
     DEP_LOGGER.info(f"Qualifying with respect to watch circle")
     spectra_bulk_df, out_of_radius_pct = cp.qc_watch_circle(
         spectra_bulk_df,
-        deploy_lat=s.DeployLat,
-        deploy_lon=s.DeployLon,
+        deploy_lat=center_lat,
+        deploy_lon=center_lon,
         watch_circle=watch_circle,
         watch_circle_fail=s.watch_circle_fail
     )
@@ -233,8 +239,8 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
         DEP_LOGGER.info(f"Requalifying with respect to watch circle (={watch_circle})")
         spectra_bulk_df, out_of_radius_pct = cp.qc_watch_circle(
                                                     spectra_bulk_df,
-                                                    deploy_lat=s.DeployLat,
-                                                    deploy_lon=s.DeployLon,
+                                                    deploy_lat=center_lat,
+                                                    deploy_lon=center_lon,
                                                     watch_circle=watch_circle,
                                                     watch_circle_fail=s.watch_circle_fail
                                                 )
@@ -252,7 +258,7 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
                   deployment_folder=site_buoys_to_process.loc["datapath"],
                   output_path=output_path)
     p.map_positions_shapefiles(data=spectra_bulk_df.to_pandas(),
-                               deployment_center=(s.DeployLat,s.DeployLon),
+                               deployment_center=(center_lat, center_lon),
                                watch_circle=watch_circle,
                                map_coverage=(800,40,10,5,1,.3),
                                figsize=(15,5))
@@ -456,20 +462,20 @@ def generate_spectra_NC_file(spectra_bulk_df,
     
     # QC -------------------------------
 
-    if qc:
+    # if qc:
         
-        sqc = WaveBuoySpectralQC(config_id=1)
+    #     sqc = WaveBuoySpectralQC(config_id=1)
 
-        spectra = qc.create_global_qc_columns(data=spectra)
+    #     spectra = qc.create_global_qc_columns(data=spectra)
 
 
-    else:
-        spectra_qc = None
+    # else:
+    #     spectra_qc = None
 
 
     # Generate Spectra NC File ------------------------
     DEP_LOGGER.info(f"Composing dataset")
-    spectra_ds = ncSpectra().compose_dataset(spectra)
+    spectra_ds = ncSpectra().compose_dataset(spectra_bulk_df)
     
     DEP_LOGGER.info(f"Loading attributes")
     nc_atts_comp = ncAttrsComposer(buoys_metadata=buoys_metadata,
@@ -511,7 +517,7 @@ def generate_spectra_NC_file(spectra_bulk_df,
     
     DEP_LOGGER.info(f"WAVE-SPECTRA netCDFs successfully generated")
 
-    return spectra_qc
+    return spectra_ds
     
 def generate_bulk_NC_file(spectra_bulk_df,
                         gps,

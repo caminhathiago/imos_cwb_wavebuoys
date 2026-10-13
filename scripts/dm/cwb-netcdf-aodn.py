@@ -92,7 +92,7 @@ def main():
     
     buoys_to_proc = pd.read_csv(os.path.join(vargs.incoming_path, "delayed_mode_buoys_to_process.csv"))
 
-    BASE_PATH = r"C:\Users\00116827\cwb\dm_data"
+    BASE_PATH = vargs.incoming_path
 
     for row, dep in buoys_to_proc.iterrows():
 
