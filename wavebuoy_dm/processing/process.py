@@ -47,6 +47,14 @@ class LOCProcess:
         )
         return df_lazy.filter(~idx)
 
+    def drop_duplicate_locations(self, df: pl.DataFrame) -> pl.DataFrame:
+
+        return df.unique(
+                    subset=["datetime", "latitude","longitude"],
+                    keep="first",
+                    maintain_order=True
+                )
+
 class SMDProcess:
     def __init__(self):
         pass
@@ -681,6 +689,7 @@ class csvProcess:
                 elif suffix == "LOC":
                     df = self.loc_process.process_lat_lon(df)
                     df = self.loc_process.filter_bad_lat_lon(df)
+                    df = self.loc_process.drop_duplicate_locations(df)
             
                 if not suffix in ('SMD', 'SENS_AGG'):
                     df = self.drop_nat(df)
