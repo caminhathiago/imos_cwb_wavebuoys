@@ -815,6 +815,12 @@ if __name__ == "__main__":
             DEP_LOGGER.info(f"Spectra results watch circle qualification ".upper() + "="*50)
             spectra_bulk_df, metadata['deployment_metadata'] = qc_watch_circle(spectra_bulk_df, site, output_path, metadata['deployment_metadata'])
 
+            if vargs.position_assessment:
+                DEP_LOGGER.info(f"Position assessment enabled, skipping to next deployment.")
+                # Perform position assessment logic here
+                imos_logging.logging_stop(logger=DEP_LOGGER)
+                continue
+
             # log_reports_buoys_to_process(all_buoys_to_process, metadata_args.site_buoys_to_process, metadata_args.deployment_metadata)
 
             DEP_LOGGER.info(f"WAVE-SPECTRA AODN compliant file generation step ".upper() + "="*50)

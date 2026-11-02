@@ -57,6 +57,9 @@ def args_aodn_processing():
     parser.add_argument('-emc', '--enable-median-center', dest='enable_median_center', action='store_true',
                             help="Whether to use median center of deployment for watch circle calculations instead of DeployLat/DeployLon from metadata.")
     
+    parser.add_argument('-pa', '--position-assessment', dest='position_assessment', action='store_true',
+                                help="Whether to perform position assessment, skipping qaqc and netcdf generation steps.")
+
 
     vargs = parser.parse_args()
     
