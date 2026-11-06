@@ -170,9 +170,13 @@ class WaveBuoyQC():
         self.check_qc_limits(qc_config=self.qc_config)
 
         if window == "all":
+            
             data_to_qualify = data.copy()
+            data_to_qualify['WAVE_quality_control'] = 2.0
+            
             data_to_ignore = data.copy()
             data_to_ignore = data_to_ignore.drop(data_to_ignore.index)
+        
         elif isinstance(window, int) and window != "all":
             data_to_ignore, data_to_qualify = self._extract_qualification_window(data, window)
         else:

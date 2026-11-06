@@ -124,6 +124,17 @@
         "ancillary_variables": "WAVE_quality_control",
         "coordinates": "TIME LATITUDE LONGITUDE"
         },
+        "WMXH": {
+        "standard_name": "sea_surface_wave_maximum_height",
+        "long_name": "maximum height of waves on the water body",
+        "units": "m",
+        "_FillValue": -9999.0,
+        "valid_min": 0.0,
+        "valid_max": 100.0,
+        "method": "Time domain analysis method",
+        "ancillary_variables": "WAVE_quality_control",
+        "coordinates": "TIME LATITUDE LONGITUDE"
+        },
         "TEMP": {
         "standard_name": "sea_surface_temperature",
         "long_name": "sea surface temperature",

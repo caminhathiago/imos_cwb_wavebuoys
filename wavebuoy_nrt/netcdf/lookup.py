@@ -1,6 +1,6 @@
 import os
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
 from typing import Union, List
 
@@ -23,7 +23,7 @@ class NetCDFFileHandler():
     Class used to handle NetCDF files.
     """
 
-    WAVE_COLS = ['WSSH', 'WPPE', 'WPFM', 'WPDI', 'WPDS', 'SSWMD', 'WMDS', 'WAVE_quality_control']
+    WAVE_COLS = ['WSSH', 'WPPE', 'WPFM', 'WPDI', 'WPDS', 'SSWMD', 'WMDS', 'WMXH', 'WAVE_quality_control']
     TEMP_COLS = ["TEMP","TEMP_quality_control"]
     
     def __init__(self):
@@ -204,11 +204,13 @@ class NetCDFFileHandler():
 
     def get_latest_processed_time(self, nc_file_path: str) -> datetime:
         
-        return pd.to_datetime((xr.open_dataset(nc_file_path, engine="netcdf4")
-                       ["TIME"]
-                       .max()
-                       .values)
-                    ).to_pydatetime()
+        with xr.open_dataset(nc_file_path) as ds:
+            latest_time = pd.to_datetime(
+                ds["TIME"].max().values
+            )
+
+        return latest_time.to_pydatetime().replace(tzinfo=timezone.utc)
+
 
     def get_earliest_nc_file_available(self, files_path: str,deployment_metadata: pd.DataFrame, site_id:str) -> str:
         
@@ -222,11 +224,12 @@ class NetCDFFileHandler():
 
     def get_earliest_processed_time(self, nc_file_path: str) -> datetime:
         
-        return pd.to_datetime((xr.open_dataset(nc_file_path)
-                       ["TIME"]
-                       .min()
-                       .values)
-                    ).to_pydatetime()
+        with xr.open_dataset(nc_file_path) as ds:
+            earliest_time = pd.to_datetime(
+                ds["TIME"].min().values
+            )
+
+        return earliest_time.to_pydatetime().replace(tzinfo=timezone.utc)
 
     def check_nc_files_needed_available(self, nc_files_needed: list, nc_files_available: list):
         
@@ -254,7 +257,10 @@ class NetCDFFileHandler():
                 
                 for nc_file in nc_file_paths:
                     ds = xr.open_dataset(nc_file, engine="netcdf4")
-                    waves_dataframe = ds[self.WAVE_COLS].to_dataframe().reset_index()
+                    
+                    wave_cols = [col for col in self.WAVE_COLS if col in ds.variables]
+                    
+                    waves_dataframe = ds[wave_cols].to_dataframe().reset_index()
                     waves_global = pd.concat([waves_global, waves_dataframe])
                     
                     if "TEMP" in list(ds.variables):

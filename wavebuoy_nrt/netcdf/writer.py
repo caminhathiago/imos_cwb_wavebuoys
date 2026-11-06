@@ -792,6 +792,7 @@ class ncWriter(WaveBuoy):
     ENCODING_ENFORCEMENT_BULK = {"TIME":{"_FillValue":None},
                             "TIME_TEMP":{"_FillValue":None},
                             'WSSH':{"dtype":np.float64},
+                            'WHMX':{"dtype":np.float64},
                             'WPPE':{"dtype":np.float64},
                             'WPFM':{"dtype":np.float64},
                             'WPDI':{"dtype":np.float64},
@@ -935,10 +936,7 @@ class ncWriter(WaveBuoy):
             
             encoding = self.ENCODING_ENFORCEMENT_BULK.copy()
             
-            if "TEMP" not in list(dataset.variables):
-                del encoding["TEMP"]
-                del encoding["TEMP_quality_control"]
-                del encoding["TIME_TEMP"]
+            encoding = {var: encoding.get(var, {}) for var in dataset.variables}
 
         elif parameters_type == "spectral":
             
