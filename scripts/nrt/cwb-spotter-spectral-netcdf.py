@@ -22,7 +22,8 @@ def main():
     # Start general logging
     general_log_file = os.path.join(vargs.incoming_path, "logs", f"general_{os.path.basename(__file__).removesuffix(".py")}.log") # f"{runtime}_general_process.log"
     GENERAL_LOGGER = IMOSLogging().logging_start(logger_name="general_logger",
-                                                logging_filepath=general_log_file)
+                                                logging_filepath=general_log_file,
+                                                console=True)
 
     wb = WaveBuoy(buoy_type="sofar")
     sofar_api = SofarAPI(buoys_metadata=wb.buoys_metadata)    
@@ -41,7 +42,7 @@ def main():
                                      site.name.replace("_",""), 
                                      "logs", 
                                      f"{site.name.upper()}_{os.path.basename(__file__).removesuffix(".py")}.log") # f"{runtime}_[CURRENT_SITE]_process.log
-        SITE_LOGGER = IMOSLogging().logging_start(logger_name="site_logger", logging_filepath=site_log_file)
+        SITE_LOGGER = IMOSLogging().logging_start(logger_name="site_logger", logging_filepath=site_log_file, console=True)
         
         SITE_LOGGER.info(f"{site.name.upper()} processing start")
 

@@ -22,16 +22,24 @@ class WaveBuoyQC():
 
     def get_qc_configs(self, file_name: str = "qc_config.csv"):
         file_path = os.path.join(os.getenv('METADATA_PATH'), file_name)
-        file_path = r"\\drive.irds.uwa.edu.au\OGS-COD-001\CUTTLER_wawaves\Data\aodn_nrt_python\qc_config_TC.csv"
         if os.path.exists(file_path):
+            SITE_LOGGER.info(f"loading qc config file: {file_path}")
             return pd.read_csv(file_path)
         else:
-            error_message = "qc limits file not found, make sure it is in the relevant path."
+            error_message = f"qc limits file not found at {file_path}, make sure it is in the relevant path."
             SITE_LOGGER.error(error_message)
             raise FileNotFoundError(error_message)
-        
+
     def select_qc_config(self, qc_configs: pd.DataFrame, config_id: int) -> pd.DataFrame:
-        return qc_configs.loc[qc_configs["config_id"] == config_id]
+        qc_config = qc_configs.loc[qc_configs["config_id"] == config_id]
+        if qc_config.empty:
+            error_message = (
+                f"qc config_id {config_id} not found in qc config file "
+                f"(available config_ids: {sorted(qc_configs['config_id'].unique().tolist())})"
+            )
+            SITE_LOGGER.error(error_message)
+            raise ValueError(error_message)
+        return qc_config
     
     def convert_qc_config_to_dict(self, qc_config: pd.DataFrame) -> dict:
         return (qc_config

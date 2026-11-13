@@ -33,7 +33,7 @@ def setup_loggers(type:str="general"):
                 f"general_{os.path.basename(__file__).removesuffix(".py")}.log",
             )  # f"{runtime}_general_process.log"
         return IMOSLogging().logging_start(
-            logger_name="general_logger", logging_filepath=general_log_file
+            logger_name="general_logger", logging_filepath=general_log_file, console=True
         )
     
     elif type == "site":
@@ -47,7 +47,7 @@ def setup_loggers(type:str="general"):
         )  # f"{runtime}_[CURRENT_SITE]_process.log
 
         return IMOSLogging().logging_start(
-            logger_name="site_logger", logging_filepath=site_log_file
+            logger_name="site_logger", logging_filepath=site_log_file, console=True
         )
         
 def load_metadata():
@@ -65,21 +65,33 @@ def extract_new_data(site_serial):
     SITE_LOGGER.info("EXTRACTION STEP ====================================")
 
     SITE_LOGGER.info("Establishing connection to OMC API")
-    
+
     api = omcApi(
             client_id=os.getenv("ARDC_OMC_CLIENT_ID"),
             client_secret=os.getenv("ARDC_OMC_CLIENT_SECRET"),
         )
-        
-    raw_data = api.get_wave_data(site_serial)
-    
+
+    raw_data = api.get_wave_data(site_serial, from_utc="-P1D")
+
     return raw_data
 
-def extract_time_window(raw_data):
-    return (
-        pd.to_datetime(raw_data['time']).min(),
-        pd.to_datetime(raw_data['time']).max()
+def archive_raw_data(raw_data):
+
+    SITE_LOGGER.info("RAW DATA ARCHIVING STEP ====================================")
+
+    # raw API output (all parameters, original column names) merged into monthly csvs
+    csvOutput.update_monthly_csv(
+        data=raw_data,
+        file_path=vargs.incoming_path,
+        site_name=site.name,
+        file_name_suffix="_omc_raw.csv",
+        time_col="time",
+        subfolder="raw",
     )
+
+def extract_time_window(raw_data):
+    times = pd.to_datetime(raw_data['time'], utc=True)
+    return times.min(), times.max()
 
 def load_previous_data(new_data):
 
@@ -102,7 +114,7 @@ def load_previous_data(new_data):
     # )
     
     SITE_LOGGER.info(
-        f"window start generated as {latest_available_time} minus {vargs.window} {vargs.window_unit}: {window_start_time}"
+        f"window start taken as earliest time in newly extracted data: {window_start_time}"
     )
 
     if nc_files_available:
@@ -140,7 +152,7 @@ def load_previous_data(new_data):
         )
         SITE_LOGGER.info(f"latest processed time: {latest_processed_time}")
 
-        if latest_processed_time == latest_available_time:
+        if latest_processed_time >= latest_available_time:
                      
             return {
                 "new_data_available": False,
@@ -187,16 +199,24 @@ def load_previous_data(new_data):
                 nc_to_load = latest_nc_file_available
             else:
                 SITE_LOGGER.info(
-                    "no Backfilling as backfill argument is set to {vargs.backfill}. Only creating new nc files with newly extracted data."
+                    f"no Backfilling as backfill argument is set to {vargs.backfill}. Only creating new nc files with newly extracted data."
                 )
 
                 nc_to_load = None
 
-        waves_previous, _ = wb.load_datasets(
-            nc_file_paths=nc_to_load,
-            flag_previous_new=vargs.flag_previous_new,
-            parameters_type="bulk",
-        )
+        # load_datasets only handles lists and returns a single DataFrame (not a tuple) when
+        # given nothing, so normalise the input and only call it when there is something to load.
+        if isinstance(nc_to_load, str):
+            nc_to_load = [nc_to_load]
+
+        if nc_to_load:
+            waves_previous, _ = wb.load_datasets(
+                nc_file_paths=nc_to_load,
+                flag_previous_new=vargs.flag_previous_new,
+                parameters_type="bulk",
+            )
+        else:
+            waves_previous = pd.DataFrame()
         
         if not waves_previous.empty:
             window_start_time = latest_processed_time
@@ -230,10 +250,20 @@ def load_previous_data(new_data):
 def process_data(data_payload):
     SITE_LOGGER.info("PROCESSING STEP ====================================")
 
-    previous_data = convert_to_datetime(data=data_payload["waves_previous"])
+    previous_data = data_payload["waves_previous"]
+    if previous_data is not None and not previous_data.empty:
+        previous_data = convert_to_datetime(data=previous_data)
+        if vargs.flag_previous_new:
+            previous_data["flag_previous_new"] = "prev"
+    else:
+        previous_data = None
+
     new_data = convert_to_datetime(data=data_payload["new_data"])
 
     new_data = conform_columns_names_aodn(data=new_data, parameters_type="bulk")
+
+    if vargs.flag_previous_new:
+        new_data["flag_previous_new"] = "new"
 
     waves = combine_previous_new(
         previous_data=previous_data,
@@ -249,10 +279,6 @@ def process_data(data_payload):
     waves = create_latlon_column(data=waves, site_buoys_metadata=site)
 
     waves = create_processing_source_column(data=waves, source="omc")
-
-
-    if vargs.flag_previous_new:
-        waves["flag_previous_new"] = "new"
 
     csvOutput.save_csv(
                     data=waves,
@@ -285,15 +311,15 @@ def qualify(data):
                     rate_of_change_test=True,
                 )
     
-    waves_qualified, watch_circle = qc.watch_circle_test(
-                data=waves,
-                deployment_depth=site.DeployDepth,
-                deployment_latitude=site.DeployLat,
-                deployment_longitude=site.DeployLon,
-            )
+    # No watch circle test for OMC buoys (positions are fixed to DeployLat/DeployLon).
+    # The netcdf writer still requires a "watch_circle" global attribute, so take it from search_rad.
+    if "search_rad" not in site.index or pd.isna(site["search_rad"]):
+        raise ValueError(
+            f"search_rad not set in buoys metadata for {site.name}; required for the watch_circle attribute"
+        )
+    deployment_metadata.loc["watch_circle", "metadata_wave_buoy"] = int(site["search_rad"])
+    SITE_LOGGER.info(f"watch_circle attribute set from search_rad: {int(site['search_rad'])}")
 
-    deployment_metadata.loc["watch_circle", "metadata_wave_buoy"] = watch_circle
-    
     return waves_qualified
 
 def generate_netcdf(data):
@@ -351,10 +377,15 @@ def generate_netcdf(data):
         site.name, vargs.incoming_path
     )
     
+    if not nc_file_names_embedded:
+        raise ValueError("no nc file names were composed; nothing to validate or save")
+
+    validation_logs = []
     for nc_file_name, ds_object in zip(nc_file_names_embedded, ds_objects):
         validation_log = ncValidator().create_validation_log_contents(
             nc_file_name
         )
+        validation_logs.append(validation_log)
         ncValidator().validate_regional_metadata(
             nc_file_name, ds_object, regional_metadata, validation_log
         )
@@ -370,7 +401,10 @@ def generate_netcdf(data):
             reports_path, nc_file_name, validation_log
         )
 
-    if ncValidator.check_any_fail(validation_log):
+    # check_any_fail returns True when ALL checks in a log passed
+    failed_logs = [log for log in validation_logs if not ncValidator.check_any_fail(log)]
+
+    if not failed_logs:
         # Saving netcdf file
         nc_writer.save_nc_file(
             site_id=site.name,
@@ -382,11 +416,8 @@ def generate_netcdf(data):
             f"embedded nc files saved to the output path as {nc_file_names_embedded}"
         )
     else:
-        raise ValueError(f"{validation_log["contents"]}")
+        raise ValueError(f"{[log['contents'] for log in failed_logs]}")
 
-    GENERAL_LOGGER.info(f"Processing successful")
-    imos_logging.logging_stop(logger=SITE_LOGGER)
-    
     print("finished (REMOVE WHEN DONE DEVELOPING)")
 
 
@@ -408,65 +439,81 @@ if __name__ == "__main__":
 
     sites_error_logs = []
 
+    sites_processed = 0
+
     for _, site in wb.buoys_metadata.iterrows():
 
-        SITE_LOGGER = setup_loggers(type="site")
+        sites_processed += 1
+        SITE_LOGGER = None
+        site_error_log_path = None
 
         GENERAL_LOGGER.info(f"=========== {site.name.upper()} processing ===========")
 
-        SITE_LOGGER.info(f"{site.name.upper()} processing start")
-
         try:
+
+            SITE_LOGGER = setup_loggers(type="site")
+
+            SITE_LOGGER.info(f"{site.name.upper()} processing start")
 
             SITE_LOGGER.info("LOADING STEP ====================================")
 
             deployment_metadata, regional_metadata = load_metadata()
-            
+
             new_data = extract_new_data(site.serial)
-            
+
             if new_data is None:
                 SITE_LOGGER.info("No new data fetched. Aborting processing for this site")
-                GENERAL_LOGGER.info(f"Processing successful")
-                imos_logging.logging_stop(logger=SITE_LOGGER)
+                GENERAL_LOGGER.info(f"{site.name.upper()}: no new data fetched, nothing to process")
                 continue
-            
+
+            archive_raw_data(new_data)
+
             data_payload = load_previous_data(new_data)
-            
+
             if data_payload["new_data_available"] is False:
                 SITE_LOGGER.info("No new data available. Aborting processing for this site")
-                GENERAL_LOGGER.info(f"Processing successful")
-                imos_logging.logging_stop(logger=SITE_LOGGER)
+                GENERAL_LOGGER.info(f"{site.name.upper()}: no new data available, nothing to process")
                 continue
-            
-            
+
+
             waves_processed = process_data(data_payload)
-            
+
             waves_qualified = qualify(data=waves_processed)
-            
+
             generate_netcdf(waves_qualified)
-            
+
             SITE_LOGGER.info("Processing finished for this site.")
-            
+            GENERAL_LOGGER.info(
+                f"=========== {site.name.upper()} successfully processed. ==========="
+            )
 
         except Exception as e:
             error_message = IMOSLogging().unexpected_error_message.format(
                 site_name=site.name.upper()
             )
             GENERAL_LOGGER.error(str(e), exc_info=True)
-            SITE_LOGGER.error(str(e), exc_info=True)
 
-            # Closing current site logging
-            site_logger_file_path = imos_logging.get_log_file_path(SITE_LOGGER)
-            imos_logging.logging_stop(logger=SITE_LOGGER)
-            error_logger_file_path = imos_logging.rename_log_file_if_error(
-                site_name=site.name,
-                file_path=site_logger_file_path,
-                script_name=os.path.basename(__file__).removesuffix(".py"),
-                add_runtime=False,
-            )
-            sites_error_logs.append(error_logger_file_path)
+            if SITE_LOGGER is not None and SITE_LOGGER.handlers:
+                SITE_LOGGER.error(str(e), exc_info=True)
+                site_error_log_path = imos_logging.get_log_file_path(SITE_LOGGER)
+            else:
+                # site logger could not be set up; attach the general log to the alert instead
+                sites_error_logs.append(imos_logging.get_log_file_path(GENERAL_LOGGER))
 
-            continue
+        finally:
+            # Single place where the site logger is closed (runs on success, early `continue` and error)
+            if SITE_LOGGER is not None:
+                imos_logging.logging_stop(logger=SITE_LOGGER)
+
+            # Rename only after the handler is closed, otherwise Windows keeps the file locked
+            if site_error_log_path is not None:
+                error_logger_file_path = imos_logging.rename_log_file_if_error(
+                    site_name=site.name,
+                    file_path=site_error_log_path,
+                    script_name=os.path.basename(__file__).removesuffix(".py"),
+                    add_runtime=False,
+                )
+                sites_error_logs.append(error_logger_file_path)
 
     if sites_error_logs:
         if vargs.email_alert:
@@ -479,9 +526,11 @@ if __name__ == "__main__":
             
             e.send()
 
-        GENERAL_LOGGER.info(
-                f"=========== {site.name.upper()} successfully processed. ==========="
-            )
+    GENERAL_LOGGER.info(
+        f"=========== Run finished: {sites_processed} site(s) processed, "
+        f"{len(sites_error_logs)} with errors. ==========="
+    )
+    imos_logging.logging_stop(logger=GENERAL_LOGGER)
 
 
 

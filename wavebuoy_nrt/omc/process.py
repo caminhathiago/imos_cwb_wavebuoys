@@ -16,7 +16,12 @@ def combine_previous_new(
         return new_data
 
     combined_data = pd.concat([previous_data, new_data], axis=0)
-    combined_data = combined_data.drop_duplicates(subset="TIME")
+    # keep the newly extracted record on overlapping timestamps so OMC revisions are picked up
+    combined_data = (
+        combined_data.drop_duplicates(subset="TIME", keep="last")
+        .sort_values("TIME")
+        .reset_index(drop=True)
+    )
 
     return combined_data
 

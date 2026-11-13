@@ -28,11 +28,7 @@ def args_processing():
     """
     parser = argparse.ArgumentParser(description='Creates NetCDF files.\n '
                                      'Prints out the path of the new locally generated NetCDF file.')
-    
-    parser.add_argument('-o', '--output-path', dest='output_path', type=str, default=None,
-                        help="output directory of netcdf file",
-                        required=True)
-    
+
     parser.add_argument('-i', '--incoming-path', dest='incoming_path', type=str, default=None,
                         help="directory to store netcdf file to be pushed to AODN",
                         required=True)
@@ -88,16 +84,6 @@ def args_processing():
 
     
     vargs = parser.parse_args()
-
-    # if vargs.output_path is None:
-    #     vargs.output_path = tempfile.mkdtemp()
-    
-    if not os.path.exists(vargs.output_path):
-        try:
-            os.makedirs(vargs.output_path)
-        except Exception:
-            raise ValueError('{path} not a valid path'.format(path=vargs.output_path))
-            sys.exit(1)
 
     if not os.path.exists(vargs.incoming_path):
         try:
@@ -187,12 +173,13 @@ class IMOSLogging:
     def __init__(self):
         pass
 
-    def logging_start(self, logging_filepath, logger_name="general_logger", level=logging.INFO):
+    def logging_start(self, logging_filepath, logger_name="general_logger", level=logging.INFO, console: bool = False):
         """
         Start logging using the Python logging library.
         Parameters:
             logger_name (str): Name of the logger to create or retrieve.
             level (int): Logging level (default: logging.INFO).
+            console (bool): Also print log records to the terminal (stdout). Default False.
         Returns:
             logger (logging.Logger): Configured logger instance.
         """
@@ -212,7 +199,16 @@ class IMOSLogging:
             formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
             handler.setFormatter(formatter)
 
+            # file handler must stay first: get_log_file_path() reads handlers[0].baseFilename
             self.logger.addHandler(handler)
+
+            if console:
+                console_handler = logging.StreamHandler(sys.stdout)
+                console_handler.setLevel(level)
+                console_handler.setFormatter(
+                    logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+                )
+                self.logger.addHandler(console_handler)
 
         return self.logger
 
@@ -326,13 +322,78 @@ class csvOutput:
         if not os.path.isdir(output_path):
             os.makedirs(output_path)
 
-        for dataframe in dataframes:
-            period_str = csvOutput.format_period(dataframe[0])
+        for period, monthly_df in dataframes:
+            period_str = csvOutput.format_period(period)
             file_name = period_str + "_" + site_name.upper() + file_name_preffix
             file_output_path = os.path.join(output_path, file_name)
-            data.reset_index().to_csv(file_output_path, index=False)
-            SITE_LOGGER.info(f"file saved as {output_path}")
-        
+            monthly_df.reset_index().to_csv(file_output_path, index=False)
+            SITE_LOGGER.info(f"file saved as {file_output_path}")
+
+    @staticmethod
+    def update_monthly_csv(data: pd.DataFrame,
+                           file_path: str,
+                           site_name: str,
+                           file_name_suffix: str,
+                           time_col: str = "time",
+                           subfolder: str = None) -> list[str]:
+        """
+        Merge `data` into monthly CSVs (one file per calendar month, UTC) under
+        {file_path}/sites/{site}/csv[/{subfolder}]/{YYYYmm01}_{SITE}{file_name_suffix}.
+
+        Existing file rows are kept; rows sharing a timestamp with `data` are replaced by
+        the new ones (keep="last"), and the result is sorted by time. Columns are unioned,
+        so schema additions are preserved. `data` itself is not modified.
+
+        Returns the list of file paths written.
+        """
+        if data is None or data.empty:
+            SITE_LOGGER.info("no data to archive, skipping monthly csv update")
+            return []
+
+        site_name_processed = site_name.replace("_", "")
+        output_path = os.path.join(file_path, "sites", site_name_processed, "csv")
+        if subfolder:
+            output_path = os.path.join(output_path, subfolder)
+        os.makedirs(output_path, exist_ok=True)
+
+        months = (pd.to_datetime(data[time_col], utc=True)
+                    .dt.tz_convert(None)
+                    .dt.to_period("M"))
+
+        written = []
+        for period in months.unique():
+            new_month = data.loc[(months == period).values]
+
+            file_name = f"{csvOutput.format_period(period)}_{site_name.upper()}{file_name_suffix}"
+            file_output_path = os.path.join(output_path, file_name)
+
+            if os.path.exists(file_output_path):
+                existing = pd.read_csv(file_output_path)
+                n_existing = len(existing)
+                combined = pd.concat([existing, new_month], ignore_index=True)
+            else:
+                n_existing = 0
+                combined = new_month.copy()
+
+            combined = (combined
+                        .assign(_time_key=pd.to_datetime(combined[time_col], utc=True))
+                        .drop_duplicates(subset="_time_key", keep="last")
+                        .sort_values("_time_key")
+                        .drop(columns="_time_key"))
+
+            # write to a temp file first so an interrupted run can't leave a truncated archive
+            tmp_path = file_output_path + ".tmp"
+            combined.to_csv(tmp_path, index=False)
+            os.replace(tmp_path, file_output_path)
+
+            SITE_LOGGER.info(
+                f"monthly csv updated: {file_output_path} "
+                f"({n_existing} -> {len(combined)} rows, {len(combined) - n_existing} new)"
+            )
+            written.append(file_output_path)
+
+        return written
+
 
 
 class ncAttributesValidator:

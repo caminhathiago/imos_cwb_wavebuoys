@@ -46,8 +46,9 @@ class omcApi:
             },
         )
         if res.status_code != 200:
-            self.logger.error(res)
-            return
+            raise Exception(
+                f"Error retrieving OMC API access token (status {res.status_code}): {res.text}"
+            )
 
         authResponse = res.json()
         access_token = authResponse["access_token"]
@@ -56,9 +57,9 @@ class omcApi:
 
         return api_access
 
-    def get_wave_data(self, wb_id):
-        
-        url = self.pw_url + "v1/data/%s?from_utc=-P1D&to_utc=now&data_types=wave_observed" % wb_id
+    def get_wave_data(self, wb_id, from_utc="-P1D"):
+
+        url = self.pw_url + "v1/data/%s?from_utc=%s&to_utc=now&data_types=wave_observed" % (wb_id, from_utc)
         
         r = self.__session.get(
                 url,
@@ -85,6 +86,6 @@ class omcApi:
         for i, var in enumerate(json_input_object[0]['variables'].keys()):
             df.insert(i, var, json_input_object[0]['variables'][var]["data"])
 
-        df.set_index('time')
-        
+        # NOTE: 'time' is intentionally kept as a column; downstream processing reads raw_data['time']
+
         return df
