@@ -32,8 +32,8 @@ class WaveBuoy(FilesHandler, NetCDFFileHandler, SpotterWaveBuoy): #CSVFileHandle
     def _get_buoys_metadata(self, buoy_type:str, buoys_metadata_file_name:str):
 
         # try:
-        # file_path = os.path.join(os.getenv('IRDS_PATH'), "Data", "website", "auswaves")
-        file_path = r"C:\Users\00116827\cwb\imos_cwb_wavebuoys\tests\nrt\20261103_third_party_wb"
+        file_path = os.path.join(os.getenv('IRDS_PATH'), "Data", "website", "auswaves")
+        # file_path = r"C:\Users\00116827\cwb\imos_cwb_wavebuoys\tests\nrt\20261103_third_party_wb"
         if not os.path.exists(file_path):
             raise FileNotFoundError("No such directory for buoys metadata: {}")
 
