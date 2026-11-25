@@ -18,6 +18,40 @@ SITE_LOGGER = logging.getLogger("site_logger")
 
 load_dotenv()
 
+# Pilbara Ports Authority (OMC-processed) sites are listed internally with a "PPA" suffix
+# (e.g. "DampierPPA"); the suffix is dropped from netcdf products. For these sites only,
+# the station tokens below are kept whole instead of being split by the digit rule
+# (e.g. "PORT-HEDLAND-B15", not "PORT-HEDLAND-B-15").
+PPA_SITE_SUFFIX = "PPA"
+PPA_UNSPLIT_TOKENS = ("B15", "C02", "CO2")
+
+
+def _format_camel_case_site_id(site_id: str) -> str:
+    site_id = re.sub(r'([a-z])([A-Z])', r'\1-\2', site_id)   # lower→UPPER boundary
+    site_id = re.sub(r'([A-Za-z])(\d+)', r'\1-\2', site_id)
+    return site_id.upper()
+
+
+def format_site_id_to_filename(site_id: str) -> str:
+    """
+    Convert an internal site id (buoys_metadata index) to the site id used in netcdf
+    products (file names and the site_name attribute).
+
+    - Non-PPA sites: unchanged behaviour (e.g. "TorbayInshore" -> "TORBAY-INSHORE").
+    - PPA sites: suffix removed and B15/C02/CO2 kept whole
+      (e.g. "DampierPPA" -> "DAMPIER", "PortHedlandB15PPA" -> "PORT-HEDLAND-B15").
+    """
+    if not site_id.endswith(PPA_SITE_SUFFIX):
+        return _format_camel_case_site_id(site_id)
+
+    base = site_id.removesuffix(PPA_SITE_SUFFIX)
+    for token in PPA_UNSPLIT_TOKENS:
+        if base.endswith(token):
+            return f"{_format_camel_case_site_id(base.removesuffix(token))}-{token}"
+
+    return _format_camel_case_site_id(base)
+
+
 class NetCDFFileHandler():
     """
     Class used to handle NetCDF files.
@@ -155,9 +189,7 @@ class NetCDFFileHandler():
                 raise ValueError(f"{operating_institution} not valid. Please make sure the operating institution code is valid in the deployment metadata file")
 
     def _format_site_id_to_filename(self, site_id: str) -> str:
-        site_id = re.sub(r'([a-z])([A-Z])', r'\1-\2', site_id)   # lower→UPPER boundary
-        site_id = re.sub(r'([A-Za-z])(\d+)', r'\1-\2', site_id)
-        return site_id.upper()
+        return format_site_id_to_filename(site_id)
 
     def get_available_nc_files(self, 
                                files_path: str, 

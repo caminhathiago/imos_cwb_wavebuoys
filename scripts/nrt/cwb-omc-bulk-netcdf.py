@@ -356,7 +356,10 @@ def generate_netcdf(data):
     ds_objects = ncProcessor.split_dataset_monthly(
         dataset=ds, periods=periods
     )
-    
+
+    SITE_LOGGER.info("recomputing data-derived attributes (time coverage, geospatial bounds) per monthly dataset")
+    ds_objects = nc_attrs_composer.assign_data_attributes_dataset_objects(dataset_objects=ds_objects)
+
     SITE_LOGGER.info("processing time dimension of dataset objects to conform to CF conventions")
     ds_objects = ncProcessor.process_time_to_CF_convention(dataset_objects=ds_objects)
 

@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 import wavebuoy_nrt.config as config
 from wavebuoy_nrt.wavebuoy import WaveBuoy
-from wavebuoy_nrt.netcdf.lookup import NetCDFFileHandler
+from wavebuoy_nrt.netcdf.lookup import NetCDFFileHandler, format_site_id_to_filename, PPA_SITE_SUFFIX
 from wavebuoy_nrt.config.config import NC_FILE_NAME_TEMPLATE, NC_SPECTRAL_FILE_NAME_TEMPLATE
 
 load_dotenv()
@@ -243,7 +243,12 @@ class ncAttrsExtractor:
         return wmo_id
         
     # from deployment metadata -------------
-    def _extract_deployment_metadata_site_name(deployment_metadata: pd.DataFrame) -> str:
+    def _extract_deployment_metadata_site_name(deployment_metadata: pd.DataFrame, site_id: str = None) -> str:
+        # PPA sites: follow the site id used in the netcdf file name
+        # (suffix removed, B15/C02 kept whole), e.g. "PortHedlandB15PPA" -> "PORT-HEDLAND-B15"
+        if site_id is not None and site_id.endswith(PPA_SITE_SUFFIX):
+            return format_site_id_to_filename(site_id)
+
         site_name = deployment_metadata.loc["Site Name", "metadata_wave_buoy"]
         return re.sub(r'(?<!^)(?=[A-Z0-9])', '-', site_name).upper().replace(" ", "")#re.sub(r'\d+', '', site_name).strip()
     
@@ -304,17 +309,17 @@ class ncAttrsExtractor:
     def _extract_deployment_metadata_wave_sensor_serial_number(deployment_metadata: pd.DataFrame) -> str:
         return deployment_metadata.loc["Wave sensor serial number", "metadata_wave_buoy"]
 
-    def _extract_deployment_metadata_title(deployment_metadata: pd.DataFrame, regional_metadata: pd.DataFrame) -> str:
+    def _extract_deployment_metadata_title(deployment_metadata: pd.DataFrame, regional_metadata: pd.DataFrame, site_id: str = None) -> str:
         base_title = """Near real time integral wave parameters from wave buoys collected by {operating_institution} using a {instrument} at {site_name}"""
         operating_institution = ncAttrsExtractor._extract_regional_metadata_institution(deployment_metadata=deployment_metadata, regional_metadata=regional_metadata)
         instrument = ncAttrsExtractor._extract_deployment_metadata_instrument(deployment_metadata=deployment_metadata)
-        site_name = ncAttrsExtractor._extract_deployment_metadata_site_name(deployment_metadata=deployment_metadata)
+        site_name = ncAttrsExtractor._extract_deployment_metadata_site_name(deployment_metadata=deployment_metadata, site_id=site_id)
         return base_title.format(operating_institution=operating_institution,
                                 instrument=instrument,
                                 site_name=site_name)
 
-    def _extract_deployment_metadata_abstract(deployment_metadata: pd.DataFrame, regional_metadata:pd.DataFrame) -> str:
-        return ncAttrsExtractor._extract_deployment_metadata_title(deployment_metadata=deployment_metadata, regional_metadata=regional_metadata)
+    def _extract_deployment_metadata_abstract(deployment_metadata: pd.DataFrame, regional_metadata:pd.DataFrame, site_id: str = None) -> str:
+        return ncAttrsExtractor._extract_deployment_metadata_title(deployment_metadata=deployment_metadata, regional_metadata=regional_metadata, site_id=site_id)
 
     def _extract_deployment_metadata_watch_circle(deployment_metadata: pd.DataFrame) -> str:
         return int(deployment_metadata.loc["watch_circle", "metadata_wave_buoy"])
@@ -492,7 +497,30 @@ class ncAttrsComposer:
         dataset = dataset.assign_attrs(general_attributes)
 
         return dataset
-    
+
+    def assign_data_attributes_dataset_objects(self, dataset_objects: tuple) -> tuple:
+        """
+        Recompute the attributes derived from the data itself (ncAttrsExtractor._extract_data_*:
+        time_coverage_start/end, geospatial_*, date_created, history) on each monthly dataset,
+        overwriting the values computed on the full dataset by assign_general_attributes.
+
+        Must run after split_dataset_monthly and BEFORE process_time_to_CF_convention,
+        while TIME is still a datetime coordinate.
+        """
+        return tuple(
+            dataset.assign_attrs(self._compose_data_attributes(dataset=dataset))
+            for dataset in dataset_objects
+        )
+
+    def _compose_data_attributes(self, dataset: xr.Dataset) -> dict:
+        data_attributes = {}
+        for name in dir(ncAttrsExtractor):
+            if name.startswith("_extract_data_"):
+                method = getattr(ncAttrsExtractor, name)
+                if callable(method):
+                    data_attributes[name.removeprefix("_extract_data_")] = method(dataset=dataset)
+        return data_attributes
+
     def _compose_general_attributes(self, site_name: str, dataset: xr.Dataset, drifter=False) -> dict:
         
         general_attributes = {}
@@ -516,6 +544,7 @@ class ncAttrsComposer:
                                   "buoys_metadata":self.buoys_metadata}
                         
                     elif name.startswith("_extract_data_"):
+                        key = name.removeprefix("_extract_data_")
                         kwargs = {"dataset":dataset}
                         
                     elif name.startswith("_extract_deployment_metadata_"):
@@ -524,7 +553,10 @@ class ncAttrsComposer:
                         
                         if name.endswith("_title") or name.endswith("_abstract"):
                             kwargs.update({"regional_metadata":self.regional_metadata})
-                    
+
+                        if name.endswith(("_site_name", "_title", "_abstract")):
+                            kwargs.update({"site_id": site_name})
+
                         if name.endswith(("_water_depth","_water_depth_units")):
                             kwargs.update({"drifter":drifter})
 
@@ -855,9 +887,8 @@ class ncWriter(WaveBuoy):
     # def _format_site_id_to_filename(self, site_id:str) -> str:
     #     return re.sub(r'(?<!^)(?=[A-Z0-9])', '-', site_id)
     def _format_site_id_to_filename(self, site_id: str) -> str:
-        site_id = re.sub(r'([a-z])([A-Z])', r'\1-\2', site_id)   # lower→UPPER boundary
-        site_id = re.sub(r'([A-Za-z])(\d+)', r'\1-\2', site_id)
-        return site_id.upper()
+        # shared with NetCDFFileHandler (lookup) so written and looked-up file names always match
+        return format_site_id_to_filename(site_id)
 
     def compose_file_names(self,
                             site_id: str,
