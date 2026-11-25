@@ -487,9 +487,20 @@ def generate_netcdf(waves, temp):
     ds = ncProcessor.create_timeseries_variable(dataset=ds)
     SITE_LOGGER.info("time series variable created in embedded dataset")
 
-    periods = ncProcessor.extract_monthly_periods_dataset(dataset=ds)
-    ds_objects = ncProcessor.split_dataset_monthly(dataset=ds, periods=periods)
-    SITE_LOGGER.info(f"combined dataset split monthly for periods {periods}")
+            periods_embedded = ncProcessor.extract_monthly_periods_dataset(dataset=ds)
+            ds_objects = ncProcessor.split_dataset_monthly(
+                dataset=ds, periods=periods_embedded
+            )
+            SITE_LOGGER.info(
+                f"combined dataset split monthly for periods {periods_embedded}"
+            )
+
+            ds_objects = nc_attrs_composer.assign_data_attributes_dataset_objects(
+                dataset_objects=ds_objects
+            )
+            SITE_LOGGER.info(
+                "data-derived attributes (time coverage, geospatial bounds) recomputed per monthly dataset"
+            )
 
     ds_objects = ncProcessor.process_time_to_CF_convention(dataset_objects=ds_objects)
     SITE_LOGGER.info("dataset objects time dimension processed to conform to CF conventions")
