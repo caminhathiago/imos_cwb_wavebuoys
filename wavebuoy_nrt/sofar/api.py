@@ -9,6 +9,20 @@ import pandas as pd
 GENERAL_LOGGER = logging.getLogger("general_logger")
 SITE_LOGGER = logging.getLogger("site_logger")
 
+SOFAR_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _to_utc(dt: datetime) -> datetime:
+    """Return a timezone-aware UTC datetime. Naive datetimes are assumed to already be in UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _parse_sofar_timestamp(timestamp: str) -> datetime:
+    return datetime.strptime(timestamp, SOFAR_TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+
+
 class SofarAPI:
     def __init__(self, buoys_metadata: pd.DataFrame):
         self.buoys_metadata = buoys_metadata
@@ -140,6 +154,8 @@ class SofarAPI:
                             pagination_limit:int = None,
                             **kwargs) -> dict:
         page = 1
+        start_date = _to_utc(start_date)
+        end_date = _to_utc(end_date)
         current_start_date = start_date
         needs_pagination = True
         raw_data = None
@@ -172,8 +188,7 @@ class SofarAPI:
             else:
                 raw_data = self._extend_raw_data(global_output=raw_data, current_page=new_raw_data)
 
-            latest_extracted_time = datetime.strptime(new_raw_data[parameters_type][-1]["timestamp"],
-                                                    "%Y-%m-%dT%H:%M:%S.%fZ")
+            latest_extracted_time = _parse_sofar_timestamp(new_raw_data[parameters_type][-1]["timestamp"])
             
             # Dealing with not owned spotters
             # test_not_owned = self._test_not_owned_spotter(raw_data, new_raw_data)
@@ -188,7 +203,6 @@ class SofarAPI:
             else:
                 current_start_date = latest_extracted_time
                 page += 1
-                print(page)
             
             if pagination_limit is not None:
                 if page == pagination_limit:
@@ -361,11 +375,8 @@ class SofarAPI:
             SITE_LOGGER.warning(message)
             return
 
-        latest_available_time = datetime.strptime(
-            records[-1]["timestamp"], "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
-
-        return latest_available_time
+        # timezone-aware (UTC) so it can be compared with times read back from existing nc files
+        return _parse_sofar_timestamp(records[-1]["timestamp"])
 
 
 

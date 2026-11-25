@@ -288,9 +288,6 @@ class ncAttrsExtractor:
     def _extract_deployment_metadata_water_depth_units(deployment_metadata: pd.DataFrame, drifter:bool = False) -> str:
         return np.nan if drifter else "m"
     
-    def _extract_deployment_metadata_watch_circle(deployment_metadata: pd.DataFrame) -> str:
-        return deployment_metadata.loc["watch_circle", "metadata_wave_buoy"]
-
     def _extract_deployment_metadata_instrument_burst_duration(deployment_metadata: pd.DataFrame) -> str:
         return deployment_metadata.loc["Instrument burst duration", "metadata_wave_buoy"]
 
@@ -320,12 +317,6 @@ class ncAttrsExtractor:
 
     def _extract_deployment_metadata_abstract(deployment_metadata: pd.DataFrame, regional_metadata:pd.DataFrame, site_id: str = None) -> str:
         return ncAttrsExtractor._extract_deployment_metadata_title(deployment_metadata=deployment_metadata, regional_metadata=regional_metadata, site_id=site_id)
-
-    def _extract_deployment_metadata_watch_circle(deployment_metadata: pd.DataFrame) -> str:
-        return int(deployment_metadata.loc["watch_circle", "metadata_wave_buoy"])
-
-    def _extract_deployment_metadata_watch_circle_unit(deployment_metadata: pd.DataFrame) -> str:
-        return "m"
 
     # from regional metadata -------------
     def _process_operating_institution(deployment_metadata: pd.DataFrame) -> str:
@@ -548,8 +539,12 @@ class ncAttrsComposer:
                         kwargs = {"dataset":dataset}
                         
                     elif name.startswith("_extract_deployment_metadata_"):
-                        key = name.removeprefix("_extract_deployment_metadata_") 
+                        key = name.removeprefix("_extract_deployment_metadata_")
                         kwargs = {"deployment_metadata":self.deployment_metadata}
+
+                        # drifters are not moored: no watch circle is computed, so the product must not carry watch_circle attributes
+                        if drifter and key.startswith("watch_circle"):
+                            continue
                         
                         if name.endswith("_title") or name.endswith("_abstract"):
                             kwargs.update({"regional_metadata":self.regional_metadata})
@@ -865,7 +860,6 @@ class ncWriter(WaveBuoy):
 
     def _get_operating_institution(self, deployment_metadata: pd.DataFrame, regional_metadata: pd.DataFrame) -> str:
         operating_institution = deployment_metadata.loc["Operating institution","metadata_wave_buoy"]
-        print(operating_institution)
         if "IMOS" in operating_institution:
             return "IMOS_COASTAL-WAVE-BUOYS"
         elif "IMOS" not in operating_institution:
@@ -972,7 +966,10 @@ class ncWriter(WaveBuoy):
         elif parameters_type == "spectral":
             
             encoding = self.ENCODING_ENFORCEMENT_SPECTRAL.copy()
-        
+
+            # only encode variables present in the dataset (e.g. drifters have no WATCH_CIRCLE_flag)
+            encoding = {var: enc for var, enc in encoding.items() if var in dataset.variables}
+
         SITE_LOGGER.warning(encoding)
         
         return encoding

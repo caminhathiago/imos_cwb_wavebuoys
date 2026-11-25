@@ -518,11 +518,15 @@ class WaveBuoyQC():
                           data: pd.DataFrame,
                           deployment_latitude: float,
                           deployment_longitude: float,
-                          deployment_depth:pd.Series) -> pd.DataFrame:
-        
+                          deployment_depth:pd.Series) -> tuple[pd.DataFrame, int | None]:
+        """
+        Always returns (data, watch_circle). watch_circle is None when the test was not applied
+        (deployment_depth == 0, e.g. drifters), in which case no WATCH_CIRCLE_flag column is added.
+        """
+
         if deployment_depth == 0:
-            SITE_LOGGER.info(f"Deployment Depth set to {deployment_depth}, probably a drifter")
-            return data
+            SITE_LOGGER.info(f"Deployment Depth set to {deployment_depth}, probably a drifter. Watch circle test not applied.")
+            return data, None
 
         mainline, catenary, watch_circle, watch_circle_streched = self.calculate_watch_circle(deployment_depth)
 

@@ -122,7 +122,8 @@ class NetCDFFileHandler():
 
         site_name, _ = self._check_drifter(site_id)
 
-        site_name = self._format_site_id_to_filename(site_id=site_id)
+        # use the (possibly drifter-converted) name so it matches the file names the writer produces
+        site_name = self._format_site_id_to_filename(site_id=site_name)
 
         nc_file_paths_needed = []
 
@@ -130,7 +131,6 @@ class NetCDFFileHandler():
             nc_file_name = file_name_template.format(operating_institution=operating_institution,# Temporary data
                                                 monthly_datetime=month.strftime("%Y%m%d"),
                                                 site_id=site_name.replace("_","").upper())
-            print(nc_file_name)
             site_id_processed = site_id.replace("_","")
             nc_file_path = os.path.join(incoming_path, "sites", site_id_processed, nc_file_name)
             nc_file_paths_needed.append(nc_file_path)
@@ -173,7 +173,6 @@ class NetCDFFileHandler():
 
     def _get_operating_institution(self, deployment_metadata: pd.DataFrame, regional_metadata: pd.DataFrame) -> str:
         operating_institution = deployment_metadata.loc["Operating institution","metadata_wave_buoy"]
-        print(operating_institution)
         if "IMOS" in operating_institution:
             return "IMOS_COASTAL-WAVE-BUOYS"
         elif "IMOS" not in operating_institution:
@@ -244,15 +243,16 @@ class NetCDFFileHandler():
         return latest_time.to_pydatetime().replace(tzinfo=timezone.utc)
 
 
-    def get_earliest_nc_file_available(self, files_path: str,deployment_metadata: pd.DataFrame, site_id:str) -> str:
-        
+    def get_earliest_nc_file_available(self, files_path: str,deployment_metadata: pd.DataFrame, site_id:str, parameters_type: str = "bulk") -> str:
+
         available_nc_files = self.get_available_nc_files(deployment_metadata=deployment_metadata,
                                                           site_id=site_id,
-                                                          files_path=files_path)
+                                                          files_path=files_path,
+                                                          parameters_type=parameters_type)
         date_pattern = re.compile(r"_(\d{8})_")
-        most_recent_file_path = min(available_nc_files, key=lambda x: int(date_pattern.search(x).group(1)))
+        earliest_file_path = min(available_nc_files, key=lambda x: int(date_pattern.search(x).group(1)))
 
-        return most_recent_file_path
+        return earliest_file_path
 
     def get_earliest_processed_time(self, nc_file_path: str) -> datetime:
         
@@ -275,13 +275,29 @@ class NetCDFFileHandler():
             
         return availability_check, nc_file_paths 
         
-    def load_datasets(self, nc_file_paths: Union[List[str], str], flag_previous_new: str = False, parameters_type: str = "bulk") -> pd.DataFrame:
+    def load_datasets(self, nc_file_paths: Union[List[str], str, None], flag_previous_new: str = False, parameters_type: str = "bulk"):
+        """
+        Load previously processed nc files.
+
+        Always returns the same shape for a given parameters_type, even when there is nothing to load:
+            bulk     -> (waves: pd.DataFrame, temp: pd.DataFrame)
+            spectral -> pd.DataFrame
+        nc_file_paths can be a single path, a list of paths, or None/empty.
+        """
+
+        if parameters_type not in ("bulk", "spectral"):
+            raise ValueError(f"Invalid parameters_type '{parameters_type}'. Choose 'bulk' or 'spectral'.")
+
+        if isinstance(nc_file_paths, str):
+            nc_file_paths = [nc_file_paths]
 
         if not nc_file_paths:
+            if parameters_type == "bulk":
+                return pd.DataFrame(), pd.DataFrame()
             return pd.DataFrame()
 
         if isinstance(nc_file_paths, list):
-            
+
             if parameters_type == "bulk":
             
                 waves_global = pd.DataFrame([])

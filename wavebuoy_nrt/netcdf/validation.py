@@ -78,8 +78,14 @@ class ncValidator():
         return reports_path
 
     @staticmethod
-    def check_any_fail(log_contents):
+    def all_passed(log_contents) -> bool:
+        """True when every check recorded in the validation log passed."""
         return all(log_contents["all_passed"])
+
+    @staticmethod
+    def check_any_fail(log_contents) -> bool:
+        """Deprecated, misleading name kept for backwards compatibility: returns True when ALL checks passed. Use all_passed."""
+        return ncValidator.all_passed(log_contents)
 
     @staticmethod
     def save_validation_log(reports_path, nc_file_name, log_contents) -> None:
