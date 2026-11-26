@@ -20,6 +20,7 @@ import socket
 import sys
 import traceback
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -91,16 +92,30 @@ def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, s
         f"; muted now: {len(newly_muted)}" if newly_muted else "")
 
 
-def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None) -> Path:
+def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None,
+                    site_status: dict[str, tuple[str, str]] | None = None) -> Path:
+    """Last-run record: read by the watchdog (staleness) and by auswaves-alerts
+    (did the script that feeds a site succeed this hour?)."""
     path = paths.heartbeat_path(script, local_root)
     payload = {
         "script": script,
         "finished": format_local(now_local()),
+        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "exit_code": exit_code,
         "host": socket.gethostname(),
+        "sites": {site: status for site, (status, _) in (site_status or {}).items()},
     }
     atomic_write_bytes(path, json.dumps(payload, indent=2).encode("utf-8"))
     return path
+
+
+def read_heartbeat(script: str, local_root: Path | None = None) -> dict | None:
+    """The last heartbeat of ``script`` (None if it never ran or the file is unreadable)."""
+    path = paths.heartbeat_path(script, local_root)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 class SiteContext:
@@ -150,7 +165,7 @@ def run_script(script: str, main: Callable[[RunLog], None], local_root: Path | N
         traceback.print_exc()
         exit_code = max(exit_code, 1)
     try:
-        write_heartbeat(script, exit_code, local_root)
+        write_heartbeat(script, exit_code, local_root, run.site_status)
     except Exception:
         print("[ops] failed to write the heartbeat:", file=sys.stderr)
         traceback.print_exc()

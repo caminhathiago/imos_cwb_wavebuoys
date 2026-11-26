@@ -1,4 +1,4 @@
-"""Buoy alerts.
+"""Buoy alerts (sent by scripts/nrt/auswaves/auswaves-alerts.py).
 
 * Transmission gap and out-of-radius: ported from MATLAB
   ``spotter_buoy_search_radius_and_alert.m`` -- same subject/body text, same

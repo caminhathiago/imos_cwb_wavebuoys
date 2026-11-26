@@ -62,10 +62,3 @@ def build_bulk(site: Site, f25: pd.DataFrame, f80: pd.DataFrame, f82: pd.DataFra
         out["lon"] = np.rad2deg(take(f80, idx, "lon_rad"))
     return out
 
-
-def latest_position(f80: pd.DataFrame) -> tuple[pd.Timestamp, float, float] | None:
-    """Newest GPS fix (time, lat deg, lon deg) -- MATLAB's alert source."""
-    if f80.empty:
-        return None
-    row = f80.iloc[-1]
-    return row["_t"], float(np.rad2deg(row["lat_rad"])), float(np.rad2deg(row["lon_rad"]))

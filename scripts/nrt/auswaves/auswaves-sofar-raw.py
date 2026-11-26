@@ -8,9 +8,10 @@ Per site, in order:
   TRANSFORM  API records -> one table per stream, original column names kept;
   LOAD       raw_data/<stream>/<hdr|embedded>/YYYY/MM/<site>_YYYYMMDD.csv
              (sensorData and system without the source level) -- S3 first, then local;
-  alerts     transmission gap + out of radius (MATLAB wording, every run) and
-             humidity / battery (three emails, then muted 7 days);
   report     one status line per site in the run log.
+
+Alerts (time gap, radius, humidity/battery) are checked by auswaves-alerts.py at the
+end of the chain, from what this script archived.
 
 Usage: python auswaves-sofar-raw.py [-s Site ...] [--dry-run] [--no-email] [--start ISO --end ISO]
 """
@@ -24,10 +25,8 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from wavebuoy_nrt.auswaves import logs, paths
-from wavebuoy_nrt.auswaves.alerts import AlertOutcome, radius_alert, system_alerts, time_gap_alert
 from wavebuoy_nrt.auswaves.cli import base_parser, local_root, make_storage, parse_utc
 from wavebuoy_nrt.auswaves.metadata import Site, load_sites
-from wavebuoy_nrt.auswaves.mute import MuteState
 from wavebuoy_nrt.auswaves.ops import for_each_site, run_script
 from wavebuoy_nrt.auswaves.raw import ArchiveOutcome, archive_table, latest_raw_record
 from wavebuoy_nrt.auswaves.sources.sofar import (
@@ -152,70 +151,30 @@ def load(storage: AusWavesStorage, site: Site, tables: list[RawTable], log) -> A
 
 
 # =============================================================================
-# alerts
-# =============================================================================
-
-def check_alerts(site: Site, tables: list[RawTable], data: SofarRaw, window: FetchWindow,
-                 mute_state: MuteState, now: datetime, send: bool, log) -> AlertOutcome:
-    """Time gap + radius (from the newest wave record, fetched or archived) and humidity/battery."""
-    out = AlertOutcome()
-
-    # newest wave record: just fetched, or else the newest already archived
-    waves = table(tables, "waves").copy()
-    if not waves.empty:
-        waves["_time"] = pd.to_datetime(waves["timestamp"], utc=True)
-        waves = waves.sort_values("_time")
-    candidates = ([waves.iloc[-1].to_dict()] if not waves.empty else []) \
-        + ([window.newest_archived] if window.newest_archived else [])
-    newest = max(candidates, key=lambda r: r["_time"]) if candidates else None
-
-    if newest is None:
-        log.warning("no wave data in the fetch window nor in raw_data; time-gap/radius alerts not evaluated",
-                    extra={"error_type": "NoWaveData"})
-    else:
-        out.newest_time = newest["_time"]
-        out.run(log, time_gap_alert, site, newest["_time"].to_pydatetime(), now, send)
-
-        position = _newest_position(waves, window.newest_archived)
-        if position is not None:
-            out.run(log, radius_alert, site, position[0], position[1], send)
-
-    if data.latest:
-        system = table(tables, "system")
-        reported = system["reported_at"].iloc[0] if not system.empty else "unknown"
-        out.run(log, system_alerts, site, data.latest.get("humidity"), data.latest.get("batteryVoltage"),
-             reported, mute_state, now, send)
-    return out
-
-
-def _newest_position(waves: pd.DataFrame, archived: dict | None) -> tuple[float, float] | None:
-    """Newest lat/lon from the fetched waves, else from the newest archived record."""
-    if not waves.empty:
-        valid = waves.dropna(subset=["latitude", "longitude"])
-        if not valid.empty:
-            row = valid.iloc[-1]
-            return float(row["latitude"]), float(row["longitude"])
-    if archived and pd.notna(archived.get("latitude")) and pd.notna(archived.get("longitude")):
-        return float(archived["latitude"]), float(archived["longitude"])
-    return None
-
-
-# =============================================================================
 # report
 # =============================================================================
 
+def newest_data_time(tables: list[RawTable], window: FetchWindow) -> pd.Timestamp | None:
+    """Newest wave record: just fetched, or else the newest already archived."""
+    times = []
+    waves = table(tables, "waves")
+    if not waves.empty:
+        times.append(pd.to_datetime(waves["timestamp"], utc=True).max())
+    if window.newest_archived:
+        times.append(window.newest_archived["_time"])
+    return max(times) if times else None
+
+
 def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, outcome: ArchiveOutcome,
-           alerts: AlertOutcome) -> None:
+           newest: pd.Timestamp | None) -> None:
     s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if outcome.s3_failed else "ok")
     detail = f"{outcome.summary()} | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
-    if alerts.newest_time is not None:
-        detail += f" | newest data {alerts.newest_time:%Y-%m-%d %H:%M} UTC"
-    if alerts.notes:
-        detail += " | alerts: " + ", ".join(alerts.notes)
+    if newest is not None:
+        detail += f" | newest data {newest:%Y-%m-%d %H:%M} UTC"
 
     if outcome.s3_failed and outcome.local_failed:
         status = logs.ERROR
-    elif outcome.s3_failed or outcome.local_failed or alerts.failed:
+    elif outcome.s3_failed or outcome.local_failed:
         status = logs.WARNING
     elif not any(outcome.added.values()):
         status = logs.NO_NEW_DATA
@@ -243,9 +202,7 @@ def main(run: logs.RunLog, args) -> None:
     run.header(
         sites=len(sites),
         storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
-        emails="disabled" if args.no_email else "enabled",
     )
-    mute_states: dict[str, MuteState] = {}  # one per region, saved at the end
 
     def process(site: Site, ctx) -> None:
         window = plan_fetch_window(storage, site, now, args, ctx.at("plan"))
@@ -253,24 +210,9 @@ def main(run: logs.RunLog, args) -> None:
         ctx.at("transform")
         tables = transform(data, now)
         outcome = load(storage, site, tables, ctx.at("load"))
-
-        mute_state = mute_states.setdefault(
-            site.region, MuteState(paths.alerts_state_path(site.region, INSTRUMENT, root)))
-        alerts = check_alerts(site, tables, data, window, mute_state, now,
-                              send=not args.no_email, log=ctx.at("alerts"))
-        report(run, site, storage, outcome, alerts)
+        report(run, site, storage, outcome, newest_data_time(tables, window))
 
     for_each_site(run, sites, process)
-    save_mute_states(run, mute_states)
-
-
-def save_mute_states(run: logs.RunLog, mute_states: dict[str, MuteState]) -> None:
-    for region, state in mute_states.items():
-        try:
-            state.save()
-        except Exception as e:
-            run.run_logger("alerts").error(f"could not save alert state for {region}: {type(e).__name__}: {e}",
-                                           exc_info=True)
 
 
 if __name__ == "__main__":
