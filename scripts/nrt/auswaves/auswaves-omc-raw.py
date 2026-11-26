@@ -18,13 +18,13 @@ import sys
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import logs, paths
-from wavebuoy_nrt.auswaves.cli import base_parser, local_root, make_storage
-from wavebuoy_nrt.auswaves.metadata import Site, load_sites
-from wavebuoy_nrt.auswaves.ops import for_each_site, run_script
-from wavebuoy_nrt.auswaves.raw import ArchiveOutcome, archive_table
-from wavebuoy_nrt.auswaves.sources.omc import RAW_KEYS, OmcClient
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage
+from wavebuoy_nrt.core import logs, paths
+from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage
+from wavebuoy_nrt.core.metadata import Site, load_sites
+from wavebuoy_nrt.core.ops import for_each_site, run_script
+from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.archive import ArchiveOutcome, archive_table
+from wavebuoy_nrt.ingest.sources.omc import RAW_KEYS, OmcClient
 
 SCRIPT = "auswaves-omc-raw"
 INSTRUMENT = "omc"

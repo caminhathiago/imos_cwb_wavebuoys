@@ -1,4 +1,2 @@
-"""AusWaves NRT pipelines: raw data archiving and AusWaves text_archive CSV processing.
-
-Self-contained package; existing wavebuoy_nrt modules are wrapped, never modified.
-"""
+"""AusWaves website product: raw_data -> text_archive CSVs (transform, QC, writer)
+and the regional buoys_<region>.csv lists."""

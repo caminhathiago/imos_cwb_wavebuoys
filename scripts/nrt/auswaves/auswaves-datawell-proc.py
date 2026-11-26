@@ -1,13 +1,12 @@
-"""AusWaves -- Datawell DWR4 (UWA-owned): Waves21 monthly CSVs -> text_archive CSVs.
+"""AusWaves -- Datawell DWR4 (UWA-owned): raw_data -> text_archive CSVs.
 
-There is no raw stage for Datawell: the receiving software already archives the data
-under <datawell_datapath>/<datawell_name>/YYYY/MM (e.g. G:\\waved\\Dev_site\\2026\\11).
+raw_data/0xFxx is filled from the receiver files by auswaves-datawell-raw.py.
 
 Per site, in order:
   plan       newest row in text_archive -> process records after it
              (no history -> last 24 h; --after overrides; at most 31 days);
-  EXTRACT    monthly 0xF25 (waves), 0xF80 (GPS) and 0xF82 (temperature/current) files
-             for the window, plus the existing daily CSVs
+  EXTRACT    raw_data 0xF25 (waves), 0xF80 (GPS) and 0xF82 (temperature/current) for
+             the days in the window, plus the existing daily CSVs
              (needed for the 24 h QC window and to merge into);
   TRANSFORM  -> AusWaves rows (see transform/datawell.py), then MATLAB
              qaqc_uwa_waves_website over 24 h;
@@ -21,7 +20,6 @@ After all sites: record each site's newest row in
 buoys_csv_state/buoys_<region>_datawell.csv for the publisher.
 
 Usage: python auswaves-datawell-proc.py [-s Site ...] [--dry-run] [--no-email] [--after ISO]
-                                        [--datawell-path DIR]
 """
 
 from __future__ import annotations
@@ -33,13 +31,15 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import logs, paths, proc
-from wavebuoy_nrt.auswaves.cli import base_parser, local_root, make_storage
-from wavebuoy_nrt.auswaves.metadata import Site, load_sites
-from wavebuoy_nrt.auswaves.ops import for_each_site, run_script
-from wavebuoy_nrt.auswaves.sources import datawell
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage
+from wavebuoy_nrt.auswaves import proc
 from wavebuoy_nrt.auswaves.transform.datawell import build_bulk
+from wavebuoy_nrt.core import logs, paths
+from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage
+from wavebuoy_nrt.core.metadata import Site, load_sites
+from wavebuoy_nrt.core.ops import for_each_site, run_script
+from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.archive import load_raw
+from wavebuoy_nrt.ingest.sources import datawell
 
 SCRIPT = "auswaves-datawell-proc"
 INSTRUMENT = "datawell"
@@ -57,25 +57,15 @@ class ProcInputs:
 # EXTRACT
 # =============================================================================
 
-def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: datetime, datapath: str,
-            log) -> ProcInputs:
-    """Monthly Datawell files covering the window, and the existing daily CSVs."""
-    if not site.datawell_name:
-        raise ValueError("no datawell_name in buoys_metadata.csv")
-    if not datawell.site_dir(datapath, site.datawell_name).is_dir():
-        raise FileNotFoundError(f"Datawell folder not found: {datawell.site_dir(datapath, site.datawell_name)}")
-
-    months = datawell.months_between(window.start, now)
-    tables = {}
-    for code in ("F25", "F80", "F82"):
-        tables[code], missing = datawell.read_months(datapath, site.datawell_name, code, months)
-        for path in missing:
-            log.debug(f"not found (yet): {path}")
+def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: datetime, log) -> ProcInputs:
+    """raw_data 0xF25 / 0xF80 / 0xF82 for the window, and the existing daily CSVs."""
+    raw_days = proc.days_between(window.start, now)
+    tables = {code: datawell.with_time(load_raw(storage, site.region, site.name, code, None, raw_days))
+              for code in ("0xF25", "0xF80", "0xF82")}
     archive = proc.read_archive(storage, site, window, now)
-    log.debug(f"months {months[0][0]}-{months[0][1]:02d}..{months[-1][0]}-{months[-1][1]:02d}: "
-              + ", ".join(f"{c}={len(t)}" for c, t in tables.items())
+    log.debug(f"raw days: {len(raw_days)}: " + ", ".join(f"{c}={len(t)}" for c, t in tables.items())
               + f"; existing CSVs: {sum(content is not None for content, _ in archive.values())}/{len(archive)}")
-    return ProcInputs(tables["F25"], tables["F80"], tables["F82"], archive)
+    return ProcInputs(tables["0xF25"], tables["0xF80"], tables["0xF82"], archive)
 
 
 # =============================================================================
@@ -98,8 +88,6 @@ def parse_args():
     p = base_parser(__doc__.splitlines()[0])
     p.add_argument("--after", default=None,
                    help="process records after this time (ISO, UTC) instead of the last archived row")
-    p.add_argument("--datawell-path", default=None,
-                   help="override datawell_datapath from buoys_metadata.csv (e.g. a test copy)")
     return p.parse_args()
 
 
@@ -111,14 +99,12 @@ def main(run: logs.RunLog, args) -> None:
     run.header(
         sites=len(sites),
         storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
-        datawell_path=args.datawell_path or "from buoys_metadata.csv",
     )
     state_updates: dict[tuple[str, str], list[dict]] = defaultdict(list)
 
     def process(site: Site, ctx) -> None:
-        datapath = args.datawell_path or site.datawell_datapath
         window = proc.plan_processing_window(storage, site, now, args.after, ctx.at("plan"))
-        inputs = extract(storage, site, window, now, datapath, ctx.at("extract"))
+        inputs = extract(storage, site, window, now, ctx.at("extract"))
         rows = transform(site, inputs, window.after, ctx.at("transform"))
         if rows.empty:
             proc.report_no_new_data(run, site, window)

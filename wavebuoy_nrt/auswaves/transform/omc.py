@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves.metadata import Site
-from wavebuoy_nrt.auswaves.transform.common import with_time
+from wavebuoy_nrt.core.metadata import Site
+from wavebuoy_nrt.ingest.timematch import with_time
 
 COLUMN_MAP = {
     "hs": "hsig",

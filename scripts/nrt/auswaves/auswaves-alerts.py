@@ -2,10 +2,10 @@
 
 Per site, in order:
   upstream   did the script that feeds this site succeed in its last run (heartbeat)?
-             sofar -> auswaves-sofar-raw, omc -> auswaves-omc-raw; Datawell is read
-             straight from the receiver files, so it has no upstream script;
-  EXTRACT    latest known state from what was archived (status.py): newest record
-             time, newest position, Sofar system data -- S3 and local copy, newer wins;
+             sofar -> auswaves-sofar-raw, omc -> auswaves-omc-raw,
+             datawell -> auswaves-datawell-raw;
+  EXTRACT    latest known state from raw_data (ingest/status.py): newest record time,
+             newest position, Sofar system data -- S3 and local copy, newer wins;
   alerts     * transmission gap (all) -- MATLAB wording, every run while it holds;
                SKIPPED when the upstream script failed for the site (logged as an ops
                issue instead, so a pipeline outage is not reported as silent buoys);
@@ -15,7 +15,7 @@ Per site, in order:
   report     one status line per site in the run log.
 
 Usage: python auswaves-alerts.py [-s Site ...] [--types sofar omc datawell] [--no-email]
-                                 [--datawell-path DIR] [--ignore-upstream]
+                                 [--ignore-upstream]
 """
 
 from __future__ import annotations
@@ -25,18 +25,18 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import logs, paths
-from wavebuoy_nrt.auswaves.alerts import AlertOutcome, radius_alert, system_alerts, time_gap_alert
-from wavebuoy_nrt.auswaves.cli import base_parser, local_root, make_storage
-from wavebuoy_nrt.auswaves.metadata import Site, load_sites
-from wavebuoy_nrt.auswaves.mute import MuteState
-from wavebuoy_nrt.auswaves.ops import for_each_site, read_heartbeat, run_script
-from wavebuoy_nrt.auswaves.status import BuoyStatus, datawell_status, newer, omc_status, sofar_status
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage
+from wavebuoy_nrt.core import logs, paths
+from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage
+from wavebuoy_nrt.core.metadata import Site, load_sites
+from wavebuoy_nrt.core.mute import MuteState
+from wavebuoy_nrt.core.ops import for_each_site, read_heartbeat, run_script
+from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.status import BuoyStatus, datawell_status, newer, omc_status, sofar_status
+from wavebuoy_nrt.monitoring.alerts import AlertOutcome, radius_alert, system_alerts, time_gap_alert
 
 SCRIPT = "auswaves-alerts"
 TYPES = ("sofar", "omc", "datawell")
-UPSTREAM = {"sofar": "auswaves-sofar-raw", "omc": "auswaves-omc-raw", "datawell": None}
+UPSTREAM = {"sofar": "auswaves-sofar-raw", "omc": "auswaves-omc-raw", "datawell": "auswaves-datawell-raw"}
 UPSTREAM_MAX_AGE = timedelta(hours=2)  # an hourly script older than this is considered not running
 
 
@@ -46,9 +46,7 @@ UPSTREAM_MAX_AGE = timedelta(hours=2)  # an hourly script older than this is con
 
 def upstream_problem(site: Site, heartbeats: dict[str, dict | None], now: datetime) -> str | None:
     """Why this site's data may be stale because of *our* pipeline (None = upstream fine)."""
-    script = UPSTREAM.get(site.type)
-    if script is None:
-        return None
+    script = UPSTREAM[site.type]
     hb = heartbeats.get(script)
     if hb is None:
         return f"{script} has no heartbeat (never ran here?)"
@@ -69,10 +67,8 @@ def upstream_problem(site: Site, heartbeats: dict[str, dict | None], now: dateti
 # EXTRACT
 # =============================================================================
 
-def read_status(site: Site, storages: list[AusWavesStorage], now: datetime, datapath: str | None) -> BuoyStatus:
-    if site.type == "datawell":
-        return datawell_status(site, datapath or site.datawell_datapath, now)
-    reader = {"sofar": sofar_status, "omc": omc_status}[site.type]
+def read_status(site: Site, storages: list[AusWavesStorage], now: datetime) -> BuoyStatus:
+    reader = {"sofar": sofar_status, "omc": omc_status, "datawell": datawell_status}[site.type]
     status = reader(storages[0], site, now)
     for storage in storages[1:]:
         status = newer(status, reader(storage, site, now))
@@ -133,8 +129,6 @@ def parse_args():
     p = base_parser(__doc__.splitlines()[0])
     p.add_argument("--types", nargs="+", choices=TYPES, default=list(TYPES),
                    help="instrument types to check (default: all)")
-    p.add_argument("--datawell-path", default=None,
-                   help="override datawell_datapath from buoys_metadata.csv (e.g. a test copy)")
     p.add_argument("--ignore-upstream", action="store_true",
                    help="evaluate time-gap alerts even if the upstream script failed (manual runs)")
     return p.parse_args()
@@ -156,7 +150,7 @@ def main(run: logs.RunLog, args) -> None:
     storage = make_storage(args)
     storages = [storage] if storage.dry_run else [storage, AusWavesStorage(s3=None, local_root=root)]
     sites = select_sites(args)
-    heartbeats = {s: read_heartbeat(s, root) for s in UPSTREAM.values() if s}
+    heartbeats = {s: read_heartbeat(s, root) for s in UPSTREAM.values()}
     run.header(
         sites=f"{len(sites)} ({', '.join(f'{t}={sum(s.type == t for s in sites)}' for t in args.types)})",
         status_from="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
@@ -171,7 +165,7 @@ def main(run: logs.RunLog, args) -> None:
         ctx.at("upstream")
         upstream = None if args.ignore_upstream else upstream_problem(site, heartbeats, now)
         log = ctx.at("extract")
-        status = read_status(site, storages, now, args.datawell_path)
+        status = read_status(site, storages, now)
         log.debug(f"status from {status.source}: {status}")
         mute_state = None
         if site.type == "sofar":
