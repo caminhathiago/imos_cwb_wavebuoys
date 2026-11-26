@@ -33,6 +33,12 @@ def fallback_alert_emails() -> list[str]:
     return _split_emails(os.getenv("AUSWAVES_ALERT_FALLBACK_EMAILS"))
 
 
+def override_alert_emails() -> list[str]:
+    """Testing only: when AUSWAVES_ALERT_OVERRIDE_EMAILS is set, every buoy alert goes
+    to this list (and only this list), whatever buoys_metadata.csv says."""
+    return _split_emails(os.getenv("AUSWAVES_ALERT_OVERRIDE_EMAILS"))
+
+
 @dataclass
 class Site:
     """One row of buoys_metadata.csv, with the fields the AusWaves pipelines use."""
@@ -53,8 +59,14 @@ class Site:
 
     @property
     def alert_recipients(self) -> list[str]:
-        """Site recipients from buoys_metadata.csv, else the .env fallback list."""
-        return self.alert_emails or fallback_alert_emails()
+        """Test override (.env) if set, else site recipients from buoys_metadata.csv,
+        else the .env fallback list."""
+        return override_alert_emails() or self.alert_emails or fallback_alert_emails()
+
+    @property
+    def alerts_enabled(self) -> bool:
+        """send_alert_emails from buoys_metadata.csv; always on while the test override is set."""
+        return self.send_alert_emails or bool(override_alert_emails())
 
     def __repr__(self) -> str:  # never print the token
         return f"Site(name={self.name!r}, serial={self.serial!r}, type={self.type!r}, region={self.region!r})"

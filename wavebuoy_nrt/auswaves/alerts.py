@@ -78,7 +78,7 @@ def time_gap_alert(site: Site, last_data_time: datetime, now_utc: datetime, send
         return AlertResult("time_gap", False, [], f"last data {dt_hours:.2f} h ago")
     subject = f"{site.name} buoy data >{matlab_num2str(site.time_cutoff)} hrs old"
     body = f"{site.name} buoy data last reported {matlab_num2str(dt_hours)}  hrs ago"
-    sent = _send_each(site, subject, body) if (send and site.send_alert_emails) else []
+    sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
     return AlertResult("time_gap", True, sent, f"last data {dt_hours:.2f} h ago")
 
 
@@ -90,7 +90,7 @@ def radius_alert(site: Site, lat: float, lon: float, send: bool = True) -> Alert
     subject = f"{site.name} buoy out of radius"
     body = (f"{site.name} buoy is {matlab_num2str(dist)} m from deployment location. "
             f"Current position is Lat={matlab_num2str(lat, 9)} Long={matlab_num2str(lon, 9)}.")
-    sent = _send_each(site, subject, body) if (send and site.send_alert_emails) else []
+    sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
     return AlertResult("radius", True, sent, f"{dist:.1f} m from deployment")
 
 
@@ -118,7 +118,7 @@ def system_alerts(site: Site, humidity: float | None, battery_voltage: float | N
             results.append(AlertResult(kind, True, [], "muted (3-email rule)"))
             continue
         sent = []
-        if send and site.send_alert_emails:
+        if send and site.alerts_enabled:
             sent = _send_each(site, subject, body)
             muted = state.record_sent(key, now_utc)
             detail = "sent; now muted for 7 days" if muted else "sent"
