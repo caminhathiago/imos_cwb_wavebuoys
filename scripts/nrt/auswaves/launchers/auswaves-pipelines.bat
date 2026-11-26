@@ -1,0 +1,109 @@
+@echo off
+REM ===========================================================================
+REM AusWaves pipelines launcher (Task Scheduler entry point)
+REM
+REM   auswaves-pipelines.bat chain           hourly chain, in order:
+REM       sofar-raw, sofar-proc, datawell-raw, datawell-proc, omc-raw, omc-proc,
+REM       buoys-csv-publish, alerts
+REM       (every step runs even if an earlier one failed; exit code = worst step)
+REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw or auswaves-sofar-raw
+REM
+REM Each step:
+REM   * console output -> <root>\log_files\launcher\<script>_last.log (overwritten; the
+REM     detailed logs are written by Python under <root>\log_files\YYYY\MM\DD)
+REM   * one line per start/end -> <root>\log_files\launcher\launcher_history.log
+REM   * auswaves-launcher-check.ps1 emails the ops list if Python did not report
+REM     (python.exe missing, import error, crash before its own error handling)
+REM
+REM Exit codes: 0 ok, 1 site errors, 2 run failed, 3 did not start/report.
+REM
+REM Optional overrides (environment variables, e.g. for testing):
+REM   AUSWAVES_PYTHON       python.exe              (default: VM venv below)
+REM   AUSWAVES_REPO_DIR     repository folder       (default: C:\cwb\imos_cwb_wavebuoys)
+REM   AUSWAVES_LOCAL_ROOT   local root for the launcher logs/checks (default: from .env)
+REM   AUSWAVES_EXTRA_ARGS   extra arguments for every script (e.g. --no-email)
+REM   AUSWAVES_LAUNCHER_NO_EMAIL=1   the launcher check does not email
+REM ===========================================================================
+setlocal EnableExtensions
+
+set "PYTHON_EXEC=C:\venvs\.cwb_aodn_nrt\Scripts\python.exe"
+set "REPO_DIR=C:\cwb\imos_cwb_wavebuoys"
+if defined AUSWAVES_PYTHON set "PYTHON_EXEC=%AUSWAVES_PYTHON%"
+if defined AUSWAVES_REPO_DIR set "REPO_DIR=%AUSWAVES_REPO_DIR%"
+
+set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
+set "LAUNCHER_DIR=%SCRIPT_DIR%\launchers"
+set "CHAIN=sofar-raw sofar-proc datawell-raw datawell-proc omc-raw omc-proc buoys-csv-publish alerts"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+set "CHECK_FLAGS="
+if "%AUSWAVES_LAUNCHER_NO_EMAIL%"=="1" set "CHECK_FLAGS=-NoEmail"
+
+if "%~1"=="" (
+    echo [ERROR] usage: auswaves-pipelines.bat ^<chain ^| script name^>
+    echo         scripts: %CHAIN%
+    exit /b 2
+)
+
+REM ---- local root (single source of truth: .env, same as the Python code)
+if defined AUSWAVES_LOCAL_ROOT (
+    set "LOCAL_ROOT=%AUSWAVES_LOCAL_ROOT%"
+) else (
+    for /f "usebackq delims=" %%R in (`powershell -NoProfile -ExecutionPolicy Bypass -Command ". '%LAUNCHER_DIR%\auswaves-common.ps1'; Get-LocalRoot -Env (Read-DotEnv -Path '%REPO_DIR%\.env')"`) do set "LOCAL_ROOT=%%R"
+)
+if not defined LOCAL_ROOT (
+    echo [ERROR] could not determine the local root from %REPO_DIR%\.env
+    exit /b 3
+)
+set "LOG_DIR=%LOCAL_ROOT%\log_files\launcher"
+if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
+set "HISTORY=%LOG_DIR%\launcher_history.log"
+
+pushd "%REPO_DIR%" || (echo [ERROR] repository folder not found: %REPO_DIR% & exit /b 3)
+
+set "WORST=0"
+if /i "%~1"=="chain" (
+    echo [%DATE% %TIME%] CHAIN START >> "%HISTORY%"
+    for %%S in (%CHAIN%) do call :run %%S
+    call :log_chain_end
+) else (
+    call :run %~1
+)
+popd
+exit /b %WORST%
+
+
+REM ---------------------------------------------------------------- one script
+:run
+set "NAME=%~1"
+if /i "%NAME:~0,9%"=="auswaves-" set "NAME=%NAME:~9%"
+set "SCRIPT=auswaves-%NAME%"
+if not exist "%SCRIPT_DIR%\%SCRIPT%.py" (
+    echo [ERROR] unknown script: %SCRIPT_DIR%\%SCRIPT%.py
+    echo [%DATE% %TIME%] %SCRIPT% UNKNOWN SCRIPT >> "%HISTORY%"
+    call :worst 2
+    exit /b 2
+)
+set "AUSWAVES_RUN_ID=%SCRIPT%-%RANDOM%%RANDOM%%RANDOM%"
+set "CONSOLE_LOG=%LOG_DIR%\%SCRIPT%_last.log"
+echo [%DATE% %TIME%] %SCRIPT% START run_id=%AUSWAVES_RUN_ID% >> "%HISTORY%"
+echo [STARTED] %DATE% %TIME% %SCRIPT%
+
+"%PYTHON_EXEC%" "%SCRIPT_DIR%\%SCRIPT%.py" %AUSWAVES_EXTRA_ARGS% > "%CONSOLE_LOG%" 2>&1
+set "RC=%ERRORLEVEL%"
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%LAUNCHER_DIR%\auswaves-launcher-check.ps1" -Script "%SCRIPT%" -RunId "%AUSWAVES_RUN_ID%" -ExitCode %RC% -ConsoleLog "%CONSOLE_LOG%" -RepoDir "%REPO_DIR%" -LocalRoot "%LOCAL_ROOT%" %CHECK_FLAGS% >> "%HISTORY%" 2>&1
+if errorlevel 3 set "RC=3"
+
+echo [%DATE% %TIME%] %SCRIPT% END exit=%RC% >> "%HISTORY%"
+echo [FINISHED] %DATE% %TIME% %SCRIPT% exit=%RC%
+call :worst %RC%
+exit /b %RC%
+
+:worst
+if %~1 GTR %WORST% set "WORST=%~1"
+exit /b 0
+
+:log_chain_end
+echo [%DATE% %TIME%] CHAIN END exit=%WORST% >> "%HISTORY%"
+exit /b 0

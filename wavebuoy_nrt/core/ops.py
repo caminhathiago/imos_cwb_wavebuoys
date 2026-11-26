@@ -26,12 +26,12 @@ from typing import Callable
 
 from dotenv import load_dotenv
 
-from wavebuoy_nrt.auswaves import paths
-from wavebuoy_nrt.auswaves.logs import Issue, RunLog, format_local, now_local
-from wavebuoy_nrt.auswaves.mail import send_email
-from wavebuoy_nrt.auswaves.metadata import _split_emails
-from wavebuoy_nrt.auswaves.mute import MuteState
-from wavebuoy_nrt.auswaves.storage import atomic_write_bytes
+from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.core.logs import Issue, RunLog, format_local, now_local
+from wavebuoy_nrt.core.mail import send_email
+from wavebuoy_nrt.core.metadata import _split_emails
+from wavebuoy_nrt.core.mute import MuteState
+from wavebuoy_nrt.core.storage import atomic_write_bytes
 
 load_dotenv()
 
@@ -104,6 +104,9 @@ def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None,
         "exit_code": exit_code,
         "host": socket.gethostname(),
         "sites": {site: status for site, (status, _) in (site_status or {}).items()},
+        # set by auswaves-pipelines.bat; the launcher checks it to detect runs that never
+        # got this far (Python missing, import error, crash before run_script)
+        "run_id": os.getenv("AUSWAVES_RUN_ID"),
     }
     atomic_write_bytes(path, json.dumps(payload, indent=2).encode("utf-8"))
     return path
