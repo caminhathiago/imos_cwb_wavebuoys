@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import pandas as pd
+
 from wavebuoy_nrt.auswaves import paths
 from wavebuoy_nrt.auswaves.s3 import AusWavesS3
 from wavebuoy_nrt.auswaves.storage import AusWavesStorage
@@ -23,6 +25,14 @@ def base_parser(description: str) -> argparse.ArgumentParser:
     p.add_argument("--no-email", action="store_true",
                    help="do not send any email (buoy alerts or ops emails); still logged")
     return p
+
+
+def parse_utc(value: str | None) -> pd.Timestamp | None:
+    """ISO string -> UTC timestamp (naive values are taken as UTC); None stays None."""
+    if not value:
+        return None
+    ts = pd.Timestamp(value)
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
 
 
 def local_root(args) -> Path:
