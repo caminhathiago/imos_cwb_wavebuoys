@@ -10,13 +10,15 @@
 
 Alerts are only sent for sites with ``send_alert_emails == 1``; recipients come from
 ``alert_emails`` in buoys_metadata.csv, else AUSWAVES_ALERT_FALLBACK_EMAILS.
+Testing: AUSWAVES_ALERT_OVERRIDE_EMAILS (if set) replaces the recipients of every
+site and enables alerts for all sites.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pyproj import Geod
@@ -60,6 +62,29 @@ class AlertResult:
     triggered: bool
     sent_to: list[str]
     detail: str = ""
+
+
+@dataclass
+class AlertOutcome:
+    """What the alert step of one site did, for the status line."""
+    newest_time: object = None              # newest data time used for the time-gap alert
+    notes: list[str] = field(default_factory=list)
+    failed: bool = False
+
+    def run(self, log, fn, *args) -> None:
+        """Call an alert function; record triggered alerts; an exception is logged, not raised."""
+        try:
+            res = fn(*args)
+            for r in (res if isinstance(res, list) else [res]):
+                if r.triggered:
+                    self.notes.append(f"{r.kind}({r.detail}; sent {len(r.sent_to)})")
+        except Exception as e:
+            self.failed = True
+            log.error(f"{fn.__name__} failed: {type(e).__name__}: {e}", exc_info=True)
+
+    @property
+    def summary(self) -> str:
+        return ("alerts: " + ", ".join(self.notes)) if self.notes else ""
 
 
 def _send_each(site: Site, subject: str, body: str) -> list[str]:

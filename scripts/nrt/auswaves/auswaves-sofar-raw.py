@@ -18,13 +18,13 @@ Usage: python auswaves-sofar-raw.py [-s Site ...] [--dry-run] [--no-email] [--st
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
 from wavebuoy_nrt.auswaves import logs, paths
-from wavebuoy_nrt.auswaves.alerts import radius_alert, system_alerts, time_gap_alert
+from wavebuoy_nrt.auswaves.alerts import AlertOutcome, radius_alert, system_alerts, time_gap_alert
 from wavebuoy_nrt.auswaves.cli import base_parser, local_root, make_storage, parse_utc
 from wavebuoy_nrt.auswaves.metadata import Site, load_sites
 from wavebuoy_nrt.auswaves.mute import MuteState
@@ -68,13 +68,6 @@ class RawTable:
     df: pd.DataFrame
     sourced: bool = True          # split into hdr/ and embedded/ by processing_source
     time_col: str = "timestamp"
-
-
-@dataclass
-class AlertOutcome:
-    newest_time: pd.Timestamp | None = None
-    notes: list[str] = field(default_factory=list)
-    failed: bool = False
 
 
 # =============================================================================
@@ -167,16 +160,6 @@ def check_alerts(site: Site, tables: list[RawTable], data: SofarRaw, window: Fet
     """Time gap + radius (from the newest wave record, fetched or archived) and humidity/battery."""
     out = AlertOutcome()
 
-    def _run(fn, *a):
-        try:
-            res = fn(*a)
-            for r in (res if isinstance(res, list) else [res]):
-                if r.triggered:
-                    out.notes.append(f"{r.kind}({r.detail}; sent {len(r.sent_to)})")
-        except Exception as e:
-            out.failed = True
-            log.error(f"{fn.__name__} failed: {type(e).__name__}: {e}", exc_info=True)
-
     # newest wave record: just fetched, or else the newest already archived
     waves = table(tables, "waves").copy()
     if not waves.empty:
@@ -191,16 +174,16 @@ def check_alerts(site: Site, tables: list[RawTable], data: SofarRaw, window: Fet
                     extra={"error_type": "NoWaveData"})
     else:
         out.newest_time = newest["_time"]
-        _run(time_gap_alert, site, newest["_time"].to_pydatetime(), now, send)
+        out.run(log, time_gap_alert, site, newest["_time"].to_pydatetime(), now, send)
 
         position = _newest_position(waves, window.newest_archived)
         if position is not None:
-            _run(radius_alert, site, position[0], position[1], send)
+            out.run(log, radius_alert, site, position[0], position[1], send)
 
     if data.latest:
         system = table(tables, "system")
         reported = system["reported_at"].iloc[0] if not system.empty else "unknown"
-        _run(system_alerts, site, data.latest.get("humidity"), data.latest.get("batteryVoltage"),
+        out.run(log, system_alerts, site, data.latest.get("humidity"), data.latest.get("batteryVoltage"),
              reported, mute_state, now, send)
     return out
 

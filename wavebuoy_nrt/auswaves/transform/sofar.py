@@ -20,19 +20,13 @@ import numpy as np
 import pandas as pd
 
 from wavebuoy_nrt.auswaves.metadata import Site
+from wavebuoy_nrt.auswaves.transform.common import (
+    MATCH_TOLERANCE, nearest_index as _nearest_index, take as _take, with_time as _with_time,
+)
 
 HDR_COVERAGE = pd.Timedelta(minutes=30)
-MATCH_TOLERANCE = pd.Timedelta(minutes=30)
 
 RawTables = dict[tuple[str, str | None], pd.DataFrame]  # (stream, source) -> table
-
-
-def _with_time(df: pd.DataFrame, time_col: str = "timestamp") -> pd.DataFrame:
-    if df is None or df.empty:
-        return pd.DataFrame()
-    df = df.copy()
-    df["_t"] = pd.to_datetime(df[time_col], utc=True)
-    return df.sort_values("_t", kind="stable")
 
 
 def choose_source(raw: RawTables, stream: str, keys: list[str] | None = None) -> tuple[pd.DataFrame, str | None]:
@@ -60,26 +54,6 @@ def choose_source(raw: RawTables, stream: str, keys: list[str] | None = None) ->
         return pd.DataFrame(), None
     table = pd.concat(parts, ignore_index=True).sort_values("_t", kind="stable").reset_index(drop=True)
     return table, "+".join(s for s in ("hdr", "embedded") if s in set(table["_source"]))
-
-
-def _nearest_index(targets: pd.Series, source_times: pd.Series, tolerance: pd.Timedelta) -> np.ndarray:
-    """Positional index into ``source_times`` of the nearest record within ``tolerance`` (-1 if none)."""
-    if source_times.empty:
-        return np.full(len(targets), -1)
-    src = source_times.to_numpy(dtype="datetime64[ns]").astype("int64")
-    tol = tolerance.value
-    out = np.full(len(targets), -1)
-    for i, t in enumerate(targets.to_numpy(dtype="datetime64[ns]").astype("int64")):
-        diffs = np.abs(src - t)
-        j = int(np.argmin(diffs))  # first minimum -> earlier record on ties (sources sorted)
-        if diffs[j] <= tol:
-            out[i] = j
-    return out
-
-
-def _take(source: pd.DataFrame, idx: np.ndarray, column: str) -> np.ndarray:
-    values = source[column].to_numpy(dtype=float) if (not source.empty and column in source) else np.array([])
-    return np.array([values[j] if j >= 0 else np.nan for j in idx], dtype=float)
 
 
 def _sensor(raw: RawTables) -> pd.DataFrame:
