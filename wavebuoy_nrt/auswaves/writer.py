@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import math
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 import numpy as np
 import pandas as pd
@@ -80,9 +81,12 @@ assert len(HEADER.split(",")) == len(COLUMN_FORMATS), "header/format column coun
 
 
 def matlab_round(x: float, n: int = 2) -> float:
-    """MATLAB round(x, n): half away from zero."""
-    factor = 10 ** n
-    return math.copysign(math.floor(abs(x) * factor + 0.5), x) / factor
+    """MATLAB round(x, n): half away from zero, on the *decimal* value.
+
+    e.g. 259.275 -> 259.28 (a binary x*100 gives 25927.4999..., which would round down).
+    """
+    d = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-n), rounding=ROUND_HALF_UP)
+    return float(d)
 
 
 def matlab_timestamp(ts: pd.Timestamp) -> str:

@@ -201,7 +201,12 @@ class RunLog:
         _handler(logging.FileHandler(self.summary_path, encoding="utf-8"), logging.INFO, summary)
         _handler(logging.FileHandler(self.debug_path, encoding="utf-8"), logging.DEBUG, full)
         if console:
-            # console output is captured by the .bat launcher -> keep tracebacks there
+            # console output is captured by the .bat launcher -> keep tracebacks there.
+            # Windows consoles default to cp1252: never let a character crash the run.
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError):
+                pass
             _handler(logging.StreamHandler(sys.stdout), logging.INFO, full)
         self._collector = _IssueCollector(script)
         self._collector.addFilter(defaults)
