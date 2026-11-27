@@ -86,7 +86,7 @@ def qualify_site(storage: AusWavesStorage, site: Site, config: qc.QcConfig, star
             raw = load_raw(storage, site.region, site.name, spec.stream, source, raw_days)        # EXTRACT
             bulk = qualified.get((spec.bulk_from, source)) if spec.bulk_from else None
             flags = qualify(raw, spec, config, source, bulk,                                    # TRANSFORM
-                            deployment=(site.deploy_lat, site.deploy_lon, site.deploy_depth))
+                            deployment=(site.deploy_lat, site.deploy_lon, site.deploy_depth, site.search_rad))
             qualified[(spec.stream, source)] = flags
             if flags.empty:
                 ctx.at("transform").debug(f"{label}: no data or no enabled variables")
