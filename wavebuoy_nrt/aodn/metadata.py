@@ -1,0 +1,252 @@
+"""AODN metadata: deployment sheets (IRDS), regional metadata, site ids, global attributes.
+
+Ported from the current AODN pipeline (wavebuoy_nrt/netcdf/writer.py + lookup.py, which stay
+unchanged until switchover) so the attributes match the production files.
+
+Deployment sheets: IRDS_PATH/Data/<region folder>/<Site without '_'>/metadata/
+metadata_<site>_deploy<YYYYmmdd>.xlsx (AODN_metadata/ accepted). The sheet that applies to a
+month is the one with the latest deploy date <= the month's end; its deploy date is also the
+earliest data the AODN products contain (backfill start for a new site).
+
+Operating institution ("Operating institution" row, e.g. "UWA (IMOS)") -> regional_metadata.csv
+(METADATA_PATH) -> file-name prefix, PI, citation, ...
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from dotenv import load_dotenv
+
+from wavebuoy_nrt.core.metadata import Site
+
+load_dotenv()
+logger = logging.getLogger(__name__)
+
+CONFIG_DIR = Path(__file__).parent / "config"
+NC_FILE_NAME = {
+    "bulk": "{operating_institution}_{month:%Y%m}01_{site_id}_RT_WAVE-PARAMETERS_monthly.nc",
+    "spectral": "{operating_institution}_{month:%Y%m}01_{site_id}_RT_WAVE-SPECTRA_monthly.nc",
+}
+PPA_SITE_SUFFIX = "PPA"
+PPA_UNSPLIT_TOKENS = ("B15", "C02", "CO2")
+_DEPLOY_RE = re.compile(r"^metadata_[A-Za-z0-9]+_deploy(\d{6,8})\.xlsx$")
+
+
+class MetadataMissing(Exception):
+    """No deployment sheet (or no regional metadata) -> the site is not published to AODN yet."""
+
+
+# =============================================================================
+# site ids
+# =============================================================================
+
+def _camel_to_id(site_id: str) -> str:
+    site_id = re.sub(r"([a-z])([A-Z])", r"\1-\2", site_id)
+    site_id = re.sub(r"([A-Za-z])(\d+)", r"\1-\2", site_id)
+    return site_id.upper()
+
+
+def site_id(site_name: str) -> str:
+    """Site id used in file names and the site_name attribute (as production):
+    'TorbayInshore' -> 'TORBAY-INSHORE', 'PortHedlandB15PPA' -> 'PORT-HEDLAND-B15',
+    'TIDE_SouthAfricaDrifting05' -> 'UWA-DRIFTER-05'."""
+    m = re.match(r"^TIDE_SouthAfricaDrifting(\d+)$", site_name)
+    if m:
+        return f"UWA-DRIFTER-{m.group(1)}"
+    name = re.sub(r"_+", "", site_name).strip()
+    if not name.endswith(PPA_SITE_SUFFIX):
+        return _camel_to_id(name)
+    base = name.removesuffix(PPA_SITE_SUFFIX)
+    for token in PPA_UNSPLIT_TOKENS:
+        if base.endswith(token):
+            return f"{_camel_to_id(base.removesuffix(token))}-{token}"
+    return _camel_to_id(base)
+
+
+# =============================================================================
+# deployment sheets + regional metadata
+# =============================================================================
+
+@dataclass(frozen=True)
+class Deployment:
+    path: str
+    deploy_date: date
+    values: dict          # Parameter -> "Metadata Wave Buoy" value
+
+    def get(self, key: str, default=None):
+        v = self.values.get(key, default)
+        return default if (isinstance(v, float) and np.isnan(v)) else v
+
+    @property
+    def operating_institution(self) -> str:
+        v = self.get("Operating institution")
+        if not v:
+            raise MetadataMissing(f"'Operating institution' missing in {Path(self.path).name}")
+        return "IMOS" if "IMOS" in str(v) else str(v).strip()
+
+
+def _deploy_date(path: str) -> date:
+    digits = _DEPLOY_RE.match(Path(path).name).group(1)
+    return datetime.strptime(digits, "%Y%m%d" if len(digits) == 8 else "%Y%m").date()
+
+
+def deployment_files(site: Site) -> list[str]:
+    """Valid deployment sheets of a site, oldest first (lock files '~$...' ignored)."""
+    base = os.getenv("IRDS_PATH")
+    if not base:
+        raise EnvironmentError("IRDS_PATH is not set (see .env)")
+    folder = Path(base) / "Data" / site.region / site.name.replace("_", "")
+    files = []
+    for sub in ("metadata", "AODN_metadata"):
+        files += [f for f in glob.glob(str(folder / sub / "*.xlsx"))
+                  if not Path(f).name.startswith("~$") and _DEPLOY_RE.match(Path(f).name)]
+    if not files:
+        raise MetadataMissing(f"no deployment sheet metadata_<site>_deploy<YYYYmmdd>.xlsx in {folder}\\metadata")
+    return sorted(set(files), key=_deploy_date)
+
+
+@lru_cache(maxsize=None)
+def _read_sheet(path: str) -> dict:
+    df = pd.read_excel(path)
+    value_col = df.filter(regex="Metadata").columns[0]
+    return dict(zip(df["Parameter"].astype(str), df[value_col]))
+
+
+def deployments(site: Site) -> list[Deployment]:
+    return [Deployment(f, _deploy_date(f), _read_sheet(f)) for f in deployment_files(site)]
+
+
+def deployment_for(deps: list[Deployment], month: pd.Period) -> Deployment | None:
+    """Sheet with the latest deploy date <= the month's last day (None: month before deployment)."""
+    end = month.end_time.date()
+    valid = [d for d in deps if d.deploy_date <= end]
+    return valid[-1] if valid else None
+
+
+@lru_cache(maxsize=1)
+def regional_metadata() -> pd.DataFrame:
+    base = os.getenv("METADATA_PATH")
+    if not base:
+        raise EnvironmentError("METADATA_PATH is not set (see .env)")
+    return pd.read_csv(Path(base) / "regional_metadata.csv", encoding="utf-8-sig")
+
+
+def regional_row(dep: Deployment) -> pd.Series:
+    reg = regional_metadata()
+    rows = reg[reg["operating_institution"] == dep.operating_institution]
+    if rows.empty:
+        raise MetadataMissing(f"operating institution {dep.operating_institution!r} not in regional_metadata.csv")
+    return rows.iloc[0]
+
+
+def file_prefix(dep: Deployment) -> str:
+    return "IMOS_COASTAL-WAVE-BUOYS" if dep.operating_institution == "IMOS" \
+        else str(regional_row(dep)["operating_institution_nc_preffix"])
+
+
+def file_name(product: str, site: Site, dep: Deployment, month: pd.Period) -> str:
+    return NC_FILE_NAME[product].format(operating_institution=file_prefix(dep), month=month.to_timestamp(),
+                                        site_id=site_id(site.name))
+
+
+# =============================================================================
+# attributes
+# =============================================================================
+
+@lru_cache(maxsize=None)
+def attrs_template(product: str) -> dict:
+    name = {"bulk": "bulk_attrs.json", "spectral": "spectral_attrs.json"}[product]
+    return json.loads((CONFIG_DIR / name).read_text(encoding="utf-8"))
+
+
+def _water_depth(dep: Deployment):
+    v = dep.get("Water depth")
+    if isinstance(v, str):
+        m = re.search(r"(\d+(\.\d+)?)", v)
+        v = m.group(1) if m else None
+    return np.int8(float(v)) if v is not None else None
+
+
+def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m: float | None) -> dict:
+    """Attributes that do not depend on the data (data-derived ones: see dataset.data_attributes)."""
+    drifter = site.is_drifter
+    reg = regional_row(dep)
+    sid = site_id(site.name)
+    institution = reg["operating_institution_long_name"]
+    instrument = dep.get("Instrument")
+    title = (f"Near real time integral wave parameters from wave buoys collected by {institution} "
+             f"using a {instrument} at {sid}")
+    a = {
+        "site_name": sid,
+        "instrument": instrument,
+        "transmission": dep.get("Transmission"),
+        "hull_serial_number": dep.get("Hull serial number"),
+        "water_depth": np.nan if drifter else _water_depth(dep),
+        "water_depth_units": np.nan if drifter else "m",
+        "instrument_burst_duration": dep.get("Instrument burst duration"),
+        "instrument_burst_interval": dep.get("Instrument burst interval"),
+        "instrument_burst_units": "s",
+        "instrument_sampling_interval": dep.get("Instrument sampling interval"),
+        "spotter_id": dep.get("Spotter_id ", dep.get("Spotter_id")),
+        "wave_sensor_serial_number": dep.get("Wave sensor serial number"),
+        "title": title,
+        "abstract": title,
+        "principal_investigator": reg["principal_investigator"],
+        "principal_investigator_email": reg["principal_investigator_email"],
+        "citation": reg["citation"],
+        "acknowledgement": reg["acknowledgement"],
+        "project": reg["project"],
+        "institution": institution,
+        "wigos_id": site.wigos_id or "n/a",
+        "wmo_id": site.wmo_id or "n/a",
+        "author": "Thiago Caminha",
+        "author_email": "thiago.caminha@uwa.edu.au",
+        "data_centre": "Australian Ocean Data Network (AODN)",
+        "data_centre_email": "info@aodn.org.au",
+        "Conventions": "CF-1.6",
+        "standard_name_vocabulary": "NetCDF Climate and Forecast CF Standard Name Table Version 78",
+        "naming_authority": "IMOS",
+        "license": "http://creativecommons.org/licenses/by/4.0/",
+        "cdm_data_type": "Trajectory" if drifter else "Station",
+        "platform": "drifter surface buoy" if drifter else "moored surface buoy",
+        "references": "http://www.imos.org.au",
+        "wave_buoy_type": "directional",
+        "wave_motion_sensor_type": "GPS",
+        "disclaimer": 'Data, products and services from IMOS are provided \\"as is\\" without any warranty '
+                      'as to fitness for a particular purpose.',
+        "geospatial_lat_units": "degrees_north",
+        "geospatial_lon_units": "degrees_east",
+    }
+    if not drifter and watch_circle_m is not None:
+        a["watch_circle"] = int(round(watch_circle_m))
+        a["watch_circle_unit"] = "m"
+    if product == "spectral":
+        a["spectral_analysis_technique"] = "Fast Fourier Transform"
+        a["spectral_analysis_technique_reference"] = (
+            "Kuik, A. J., van Vledder, G. P., & Holthuijsen, L. H. (1988). A Method for the Routine Analysis of "
+            "Pitch-and-Roll Buoy Wave Data, Journal of Physical Oceanography, 18(7), 1020-1034.")
+    # missing sheet values -> template fallback (as production), else dropped
+    template = attrs_template(product).get("general_attributes", {})
+    for k, v in list(a.items()):
+        if v is None:
+            if k in template:
+                a[k] = template[k]
+            else:
+                logger.debug("attribute %s missing for %s; omitted", k, site.name)
+                del a[k]
+    return a
+
+
+def now_utc_str() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
