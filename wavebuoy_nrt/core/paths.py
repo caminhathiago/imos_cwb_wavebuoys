@@ -25,6 +25,7 @@ LOCAL_BASE_ENV = "AUSWAVES_LOCAL_BASE"
 
 TEXT_ARCHIVE = "text_archive"
 RAW_DATA = "raw_data"
+QC = "qc"
 BUOYS_CSV_STATE = "buoys_csv_state"
 ALERTS_STATE = "alerts_state"
 STATE = "state"
@@ -122,6 +123,17 @@ def raw_relpath(
 ) -> str:
     d = _day(d)
     return f"{raw_dir(region, site, stream, processing_source)}{d:%Y}/{d:%m}/{_daily_file(site, d)}"
+
+
+def qc_dir(region: str, site: str, stream: str, processing_source: str | None = None) -> str:
+    """QC flags mirror raw_data: <region>/<site>/qc/<stream>/[<hdr|embedded>/]"""
+    return raw_dir(region, site, stream, processing_source).replace(f"/{RAW_DATA}/", f"/{QC}/", 1)
+
+
+def qc_relpath(region: str, site: str, stream: str, d: date | datetime,
+               processing_source: str | None = None) -> str:
+    d = _day(d)
+    return f"{qc_dir(region, site, stream, processing_source)}{d:%Y}/{d:%m}/{_daily_file(site, d)}"
 
 
 def buoys_csv_relpath(region: str, website_filename: str) -> str:

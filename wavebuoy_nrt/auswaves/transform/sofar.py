@@ -12,6 +12,11 @@ Wind is taken from the same source as each wave record.
 Matching to the wave times (MATLAB ``realtime_archive_text.m``): wind by exact
 time; temperature, partitions and currents by exact time, else the nearest record
 within 30 min (ties -> the earlier record).
+
+QC flags: auswaves-qc.py writes them per raw stream and source (qc/...); proc attaches them
+to the raw tables (``waves_qc``, ``surface_temp_qc``, ``bottom_temp_qc`` columns) and they
+travel with the value they belong to: QF_waves from the wave record, QF_sst / QF_bott_temp
+from the matched temperature record.
 """
 
 from __future__ import annotations
@@ -56,6 +61,32 @@ def choose_source(raw: RawTables, stream: str, keys: list[str] | None = None) ->
     return table, "+".join(s for s in ("hdr", "embedded") if s in set(table["_source"]))
 
 
+PARTITION_COLUMNS = {"significantWaveHeight": "hsig", "meanPeriod": "tm", "meanDirection": "dm",
+                     "meanDirectionalSpread": "dmspr"}
+
+
+def pair_partitions(part: pd.DataFrame) -> pd.DataFrame:
+    """partitionData rows (with '_t') -> one row per time: swell = lowest-frequency
+    partition, sea = highest (times with fewer than 2 partitions are skipped)."""
+    rows = []
+    for t, g in part.groupby("_t", sort=True):
+        g = g.sort_values("startFrequency")
+        if len(g) < 2:
+            continue
+        swell, sea = g.iloc[0], g.iloc[-1]
+        row = {"_t": t}
+        for src, dst in PARTITION_COLUMNS.items():
+            row[f"{dst}_swell"] = swell[src]
+            row[f"{dst}_sea"] = sea[src]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _flags(table: pd.DataFrame, column: str) -> np.ndarray:
+    """QC flags attached to a raw table (see proc.attach_qc); NaN where there are none."""
+    return table[column].to_numpy(dtype=float) if column in table else np.full(len(table), np.nan)
+
+
 def _sensor(raw: RawTables) -> pd.DataFrame:
     return _with_time(raw.get(("sensorData", None)))
 
@@ -87,6 +118,7 @@ def build_bulk(site: Site, raw: RawTables, after: pd.Timestamp | None = None) ->
         "dmspr": waves["meanDirectionalSpread"].to_numpy(dtype=float),
         "lat": waves["latitude"].to_numpy(dtype=float) if "latitude" in waves else np.nan,
         "lon": waves["longitude"].to_numpy(dtype=float) if "longitude" in waves else np.nan,
+        "qf_waves": _flags(waves, "waves_qc"),
     })
 
     # wind: same source as each wave record, exact time match
@@ -114,37 +146,30 @@ def build_bulk(site: Site, raw: RawTables, after: pd.Timestamp | None = None) ->
     # surface temperature: Spotter surfaceTemp, else smart-mooring sensor at position 1
     sst, sst_src = choose_source(raw, "surfaceTemp")
     if not sst.empty:
-        out["sst"] = _take(sst, _nearest_index(times, sst["_t"], MATCH_TOLERANCE), "degrees")
+        idx = _nearest_index(times, sst["_t"], MATCH_TOLERANCE)
+        out["sst"] = _take(sst, idx, "degrees")
+        out["qf_sst"] = _take(sst, idx, "surface_temp_qc")
         info["sst"] = sst_src
     elif not temps.empty:
         surf = temps[temps["sensorPosition"] == 1].drop_duplicates(subset="_t", keep="last").reset_index(drop=True)
-        out["sst"] = _take(surf, _nearest_index(times, surf["_t"], MATCH_TOLERANCE), "value")
+        idx = _nearest_index(times, surf["_t"], MATCH_TOLERANCE)
+        out["sst"] = _take(surf, idx, "value")
+        out["qf_sst"] = _take(surf, idx, "surface_temp_qc")
         info["sst"] = "sensorData"
 
     # bottom temperature: deepest smart-mooring sensor (only if there is more than one position)
     if not temps.empty and temps["sensorPosition"].max() > 1:
         bott = temps[temps["sensorPosition"] == temps["sensorPosition"].max()] \
             .drop_duplicates(subset="_t", keep="last").reset_index(drop=True)
-        out["bott_temp"] = _take(bott, _nearest_index(times, bott["_t"], MATCH_TOLERANCE), "value")
+        idx = _nearest_index(times, bott["_t"], MATCH_TOLERANCE)
+        out["bott_temp"] = _take(bott, idx, "value")
+        out["qf_bott_temp"] = _take(bott, idx, "bottom_temp_qc")
         info["bott_temp"] = "sensorData"
 
     # partitions: swell = lower-frequency partition, sea = higher
     part, part_src = choose_source(raw, "partitionData", keys=["_t", "partition"])
     if not part.empty:
-        rows = []
-        for t, g in part.groupby("_t", sort=True):
-            g = g.sort_values("startFrequency")
-            if len(g) < 2:
-                continue
-            swell, sea = g.iloc[0], g.iloc[-1]
-            rows.append({
-                "_t": t,
-                "hsig_swell": swell["significantWaveHeight"], "hsig_sea": sea["significantWaveHeight"],
-                "tm_swell": swell["meanPeriod"], "tm_sea": sea["meanPeriod"],
-                "dm_swell": swell["meanDirection"], "dm_sea": sea["meanDirection"],
-                "dmspr_swell": swell["meanDirectionalSpread"], "dmspr_sea": sea["meanDirectionalSpread"],
-            })
-        parts = pd.DataFrame(rows)
+        parts = pair_partitions(part)
         if not parts.empty:
             idx = _nearest_index(times, parts["_t"], MATCH_TOLERANCE)
             for col in [c for c in parts.columns if c != "_t"]:

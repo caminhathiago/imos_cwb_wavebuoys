@@ -49,10 +49,12 @@ def build_bulk(site: Site, f25: pd.DataFrame, f80: pd.DataFrame, f82: pd.DataFra
     out["tp"] = waves["tp"].astype(float)
     out["dp"] = np.rad2deg(waves["dp_rad"].astype(float))
     out["dpspr"] = np.rad2deg(waves["dpspr_rad"].astype(float))
+    out["qf_waves"] = waves["waves_qc"].astype(float) if "waves_qc" in waves else np.nan
 
     if not f82.empty:
         idx = nearest_index(times, f82["_t"])
         out["sst"] = take(f82, idx, "temp_k") - KELVIN
+        out["qf_sst"] = take(f82, idx, "surface_temp_qc")
         out["curr_mag"] = take(f82, idx, "curr_speed")
         out["curr_dir"] = np.rad2deg(take(f82, idx, "curr_dir_rad"))
 

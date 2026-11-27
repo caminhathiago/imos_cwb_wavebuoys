@@ -3,10 +3,13 @@
 The scripts own their EXTRACT (where the data comes from) and the instrument part of
 TRANSFORM (``build_bulk``); everything else is the same for all instruments:
 
-  plan_processing_window  newest row in text_archive -> process records after it
-  read_archive            existing daily CSVs (24 h QC window + merge target)
-  apply_qc                MATLAB qaqc_uwa_waves_website over the 24 h window
-  load_daily_csvs         merge rows into the daily CSVs -- S3 first, then local
+  plan_processing_window  newest row in text_archive -> process records after it; rows of
+                          the last 48 h are rebuilt too, to refresh their QC flags
+  load_raw_with_qc        raw_data + the QC flags auswaves-qc.py wrote for it (qc/...)
+  read_archive            existing daily CSVs (merge target)
+  finalise_flags          new rows without a QC flag -> 2 (9 if the value is missing) + warning
+  load_daily_csvs         add new rows and refresh the QF_* fields of the last 48 h --
+                          S3 first, then local
   state_update / save_state_updates   buoys_csv_state for the publisher
   report / report_no_new_data         per-site status line
 """
@@ -17,34 +20,44 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from wavebuoy_nrt.auswaves import qc, writer
+from wavebuoy_nrt.auswaves.qc_streams import attach_qc, load_qc
 from wavebuoy_nrt.auswaves.buoys_csv import update_state
 from wavebuoy_nrt.auswaves.text_archive import latest_text_archive_time, read_text_archive_day
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import parse_utc
 from wavebuoy_nrt.core.metadata import Site
 from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
+from wavebuoy_nrt.ingest.archive import load_raw
 
 FIRST_LOOKBACK = timedelta(hours=24)  # sites without any text_archive yet
-QC_WINDOW = timedelta(hours=24)       # rate-of-change look-back
+FLAG_REFRESH = timedelta(hours=48)    # = auswaves-qc.py re-qualify window
 MAX_DAYS = timedelta(days=31)         # never process more than this in one run
-QC_COLUMNS = ["hsig", "tp", "sst", "bott_temp"]
+# CSV flag column -> the value it qualifies (no QC flag: 2 if the value exists, else 9)
+FLAG_COLUMNS = {"qf_waves": "hsig", "qf_sst": "sst", "qf_bott_temp": "bott_temp"}
 
 ArchiveDays = dict[date, tuple[bytes | None, pd.DataFrame]]  # day -> (file bytes, parsed rows)
 
 
 @dataclass
 class ProcWindow:
-    after: pd.Timestamp                 # process records strictly after this
+    after: pd.Timestamp                 # new records: strictly after this
     start: datetime                     # first day of source data to read
     last_archived: pd.Timestamp | None  # newest row already in text_archive
+    rebuild_after: pd.Timestamp | None = None  # rows after this are rebuilt (flag refresh)
+
+    def __post_init__(self):
+        if self.rebuild_after is None:
+            self.rebuild_after = self.after
 
 
 @dataclass
 class LoadOutcome:
     added: int = 0
+    flags_updated: int = 0
     results: list[WriteResult] = field(default_factory=list)
 
     @property
@@ -83,50 +96,58 @@ def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, 
     if start > after.to_pydatetime():
         log.warning(f"last archived row {after:%Y-%m-%d %H:%M} UTC is older than {MAX_DAYS.days} days; "
                     f"processing only the last {MAX_DAYS.days} days", extra={"error_type": "LongGap"})
-    log.debug(f"last archived: {last}; processing records after {after}")
-    return ProcWindow(after, start, last)
+    refresh_from = pd.Timestamp(now - FLAG_REFRESH)
+    rebuild_after = min(after, refresh_from)
+    start = min(start, rebuild_after.to_pydatetime())
+    log.debug(f"last archived: {last}; processing records after {after}; "
+              f"refreshing QC flags after {rebuild_after}")
+    return ProcWindow(after, start, last, rebuild_after)
 
 
 # =============================================================================
 # EXTRACT (shared part)
 # =============================================================================
 
+def load_raw_with_qc(storage: AusWavesStorage, site: Site, stream: str, source: str | None,
+                     days: list[date], time_col: str = "timestamp") -> pd.DataFrame:
+    """raw_data of the days with the QC summary flags of the same records attached
+    (``waves_qc`` / ``surface_temp_qc`` / ``bottom_temp_qc``; NaN where QC is missing)."""
+    raw = load_raw(storage, site.region, site.name, stream, source, days)
+    if raw.empty:
+        return raw
+    return attach_qc(raw, load_qc(storage, site.region, site.name, stream, source, days), time_col)
+
+
 def read_archive(storage: AusWavesStorage, site: Site, window: ProcWindow, now: datetime) -> ArchiveDays:
-    """Existing daily CSVs from 24 h before the window up to today."""
+    """Existing daily CSVs of the window (incl. the flag-refresh period) up to today."""
     return {d: read_text_archive_day(storage, site.region, site.name, d)
-            for d in days_between(window.start - QC_WINDOW, now)}
+            for d in days_between(window.start, now)}
 
 
 # =============================================================================
 # TRANSFORM (shared part)
 # =============================================================================
 
-def apply_qc(rows: pd.DataFrame, archive: ArchiveDays) -> int:
-    """Set qf_waves / qf_sst / qf_bott_temp on ``rows`` (in place); returns the number
-    of archived rows used as the QC look-back.
-
-    Rate-of-change tests need the preceding values, so QC runs on prior + new and
-    only the flags of the new rows are kept.
+def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
+    """New rows (after ``window.after``) without a QC flag -> 2 (value present) or 9 (value
+    missing); returns how many new rows had no flag (logged as a warning: auswaves-qc.py did
+    not run or failed for this site). Rebuilt older rows keep NaN = "leave the CSV flag as is".
     """
-    prior = _rows_before(archive, rows["time"].min(), QC_WINDOW)
-    series = rows.reindex(columns=QC_COLUMNS).astype(float).reset_index(drop=True)
-    if len(prior):
-        series = pd.concat([prior[QC_COLUMNS].astype(float), series], ignore_index=True)
-    n = len(prior)
-    rows["qf_waves"] = qc.qc_waves(series["hsig"], series["tp"])[n:]
-    rows["qf_sst"] = qc.qc_temperature(series["sst"])[n:]
-    rows["qf_bott_temp"] = qc.qc_temperature(series["bott_temp"])[n:]
+    new = (rows["time"] > window.after).to_numpy()
+    missing_any = np.zeros(len(rows), dtype=bool)
+    for flag_col, value_col in FLAG_COLUMNS.items():
+        flags = rows[flag_col].to_numpy(dtype=float) if flag_col in rows else np.full(len(rows), np.nan)
+        values = rows[value_col].to_numpy(dtype=float) if value_col in rows else np.full(len(rows), np.nan)
+        no_flag = np.isnan(flags) & new
+        has_value = ~np.isnan(values) & (values != writer.FILL_VALUE)
+        flags = np.where(no_flag, np.where(has_value, qc.NOT_EVALUATED, qc.MISSING), flags)
+        missing_any |= no_flag & has_value
+        rows[flag_col] = flags
+    n = int(missing_any.sum())
+    if n:
+        log.warning(f"{n} new row(s) without QC flags (auswaves-qc.py output missing) -> written as 2 "
+                    "(not evaluated)", extra={"error_type": "QcFlagsMissing"})
     return n
-
-
-def _rows_before(archive: ArchiveDays, first_new: pd.Timestamp, window: timedelta) -> pd.DataFrame:
-    """Archived rows in [first_new - window, first_new), sorted by time."""
-    frames = [df for _, df in archive.values() if not df.empty]
-    if not frames:
-        return pd.DataFrame(columns=QC_COLUMNS)
-    rows = pd.concat(frames, ignore_index=True)
-    rows = rows[(rows["time"] >= first_new - window) & (rows["time"] < first_new)]
-    return rows.sort_values("time")
 
 
 # =============================================================================
@@ -134,16 +155,23 @@ def _rows_before(archive: ArchiveDays, first_new: pd.Timestamp, window: timedelt
 # =============================================================================
 
 def load_daily_csvs(storage: AusWavesStorage, site: Site, rows: pd.DataFrame, archive: ArchiveDays,
-                    log) -> LoadOutcome:
-    """Merge the rows into their daily CSVs; existing rows are kept byte-for-byte."""
+                    window: ProcWindow, log) -> LoadOutcome:
+    """Add the new rows (after ``window.after``) to their daily CSVs and refresh the QF_*
+    fields of the rebuilt older rows (only where a QC flag exists and differs); every other
+    byte of the existing rows is kept."""
     outcome = LoadOutcome()
     for day, day_rows in writer.split_by_utc_day(rows).items():
         existing = archive[day][0] if day in archive \
             else read_text_archive_day(storage, site.region, site.name, day)[0]
-        content, n = writer.render_daily_csv(day_rows, existing)
-        if n:
+        new = day_rows[day_rows["time"] > window.after]
+        old = day_rows[day_rows["time"] <= window.after]
+        updates = {int(r["time"].timestamp()): {c: r[c] for c in FLAG_COLUMNS if c in r and pd.notna(r[c])}
+                   for r in old.to_dict("records")}
+        content, n, n_upd = writer.render_daily_csv(new, existing, flag_updates=updates)
+        if n or n_upd:
             outcome.results.append(storage.write_bytes(paths.text_archive_relpath(site.region, site.name, day), content))
             outcome.added += n
+            outcome.flags_updated += n_upd
     for r in outcome.results:
         for err in r.errors:
             log.warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
@@ -182,10 +210,14 @@ def report_no_new_data(run: logs.RunLog, site: Site, window: ProcWindow, extra: 
 def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, rows: pd.DataFrame, sources: dict,
            outcome: LoadOutcome, extra: str = "", extra_failed: bool = False) -> None:
     s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if outcome.s3_failed else "ok")
-    n_fail = int((rows["qf_waves"] == qc.FAIL).sum())
-    detail = (f"+{outcome.added} row(s) {rows['time'].min():%Y-%m-%d %H:%M}..{rows['time'].max():%Y-%m-%d %H:%M} UTC"
+    flags = rows["qf_waves"].value_counts().sort_index() if not rows.empty else pd.Series(dtype=int)
+    span = (f"+{outcome.added} row(s) {rows['time'].min():%Y-%m-%d %H:%M}..{rows['time'].max():%Y-%m-%d %H:%M} UTC"
+            if not rows.empty else "+0 rows")
+    detail = (span
               + (" | sources: " + ", ".join(f"{k}={v}" for k, v in sources.items() if v) if sources else "")
-              + f" | QF_waves=4: {n_fail} | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
+              + " | QF_waves " + ("/".join(f"{int(k)}:{v}" for k, v in flags.items()) or "-")
+              + f" | flags refreshed: {outcome.flags_updated}"
+              + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
               + (f" | {extra}" if extra else ""))
     if outcome.s3_failed and outcome.local_failed:
         status = logs.ERROR

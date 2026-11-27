@@ -156,20 +156,43 @@ def _existing_rows(existing: bytes | str | None) -> dict[int, str]:
     return rows
 
 
-def render_daily_csv(new_data: pd.DataFrame, existing: bytes | str | None = None) -> tuple[bytes, int]:
+FLAG_FIELDS = {c: i for i, (c, fmt) in enumerate(COLUMN_FORMATS) if c.startswith("qf_")}
+
+
+def update_flag_fields(line: str, flags: dict[str, float]) -> str:
+    """Replace only the QF_* fields of an existing line (all other bytes unchanged)."""
+    body = line.rstrip("\r\n")
+    end = line[len(body):]
+    fields = body.split(",")
+    for col, value in flags.items():
+        fields[FLAG_FIELDS[col]] = "%d" % int(round(float(value)))
+    return ",".join(fields) + end
+
+
+def render_daily_csv(new_data: pd.DataFrame, existing: bytes | str | None = None,
+                     flag_updates: dict[int, dict[str, float]] | None = None) -> tuple[bytes, int, int]:
     """Merge new canonical rows into one day's file content.
 
-    Rows already in ``existing`` are kept untouched (same unix time -> existing wins).
-    Returns (file bytes, number of rows added).
+    Rows already in ``existing`` are kept untouched (same unix time -> existing wins), except
+    their QF_* fields when ``flag_updates`` ({unix time: {qf column: flag}}) holds a different
+    flag. Returns (file bytes, rows added, rows whose flags changed).
     """
     rows = _existing_rows(existing)
+    updated = 0
+    for unix, flags in (flag_updates or {}).items():
+        if unix in rows and flags:
+            line = update_flag_fields(rows[unix], flags)
+            if line != rows[unix]:
+                rows[unix] = line
+                updated += 1
     added = 0
-    for unix, line in format_rows(new_data):
-        if unix not in rows:
-            rows[unix] = line
-            added += 1
+    if new_data is not None and not new_data.empty:
+        for unix, line in format_rows(new_data):
+            if unix not in rows:
+                rows[unix] = line
+                added += 1
     body = "".join(rows[t] for t in sorted(rows))
-    return (HEADER + LINE_END + body).encode("utf-8"), added
+    return (HEADER + LINE_END + body).encode("utf-8"), added, updated
 
 
 def split_by_utc_day(data: pd.DataFrame) -> dict[date, pd.DataFrame]:

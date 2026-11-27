@@ -66,7 +66,7 @@ if ($PSCmdlet.ShouldProcess("$TaskFolder (2 tasks)", 'Register scheduled tasks')
     $password = $cred.GetNetworkCredential().Password
     Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
         -Trigger $chainTrigger -Settings $chainSettings -User $cred.UserName -Password $password -RunLevel Limited `
-        -Description 'AusWaves hourly chain: sofar, datawell, omc (raw + proc), buoys csv publish, alerts' -Force | Out-Null
+        -Description 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts' -Force | Out-Null
     Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
         -Trigger $wdTrigger -Settings $wdSettings -User $cred.UserName -Password $password -RunLevel Limited `
         -Description 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale' -Force | Out-Null

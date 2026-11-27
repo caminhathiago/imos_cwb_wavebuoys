@@ -3,11 +3,13 @@
 Per site, in order:
   plan       newest row in text_archive -> process records after it
              (no history -> last 24 h; --after overrides; at most 31 days);
-  EXTRACT    raw_data/waves for those days and the existing daily CSVs (needed for
-             the 24 h QC window and to merge into);
+  EXTRACT    raw_data/waves for those days with the QC flags auswaves-qc.py archived
+             for them, and the existing daily CSVs (to merge into);
   TRANSFORM  raw -> AusWaves rows (see transform/omc.py for the mapping; lat/lon from
-             DeployLat/DeployLon), then MATLAB qaqc_uwa_waves_website over 24 h;
-  LOAD       merge into the daily CSVs (UTC days) -- S3 first, then local;
+             DeployLat/DeployLon); QF_waves = the archived QARTOD flag (no flag -> 2 +
+             warning); rows of the last 48 h are rebuilt too;
+  LOAD       add the new rows to the daily CSVs (UTC days) and refresh the QF_* fields of
+             the last 48 h -- S3 first, then local;
   report     one status line per site in the run log.
 
 After all sites: record each site's newest row in
@@ -32,7 +34,6 @@ from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage
 from wavebuoy_nrt.core.metadata import Site, load_sites
 from wavebuoy_nrt.core.ops import for_each_site, run_script
 from wavebuoy_nrt.core.storage import AusWavesStorage
-from wavebuoy_nrt.ingest.archive import load_raw
 
 SCRIPT = "auswaves-omc-proc"
 INSTRUMENT = "omc"
@@ -50,7 +51,7 @@ class ProcInputs:
 
 def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: datetime, log) -> ProcInputs:
     raw_days = proc.days_between(window.start, now)
-    waves = load_raw(storage, site.region, site.name, "waves", None, raw_days)
+    waves = proc.load_raw_with_qc(storage, site, "waves", None, raw_days, time_col="time")
     archive = proc.read_archive(storage, site, window, now)
     log.debug(f"raw records: {len(waves)} over {len(raw_days)} day(s); existing CSVs: "
               f"{sum(content is not None for content, _ in archive.values())}/{len(archive)}")
@@ -61,11 +62,12 @@ def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: 
 # TRANSFORM
 # =============================================================================
 
-def transform(site: Site, inputs: ProcInputs, after: pd.Timestamp, log) -> pd.DataFrame:
-    rows = build_bulk(site, inputs.waves, after)
+def transform(site: Site, inputs: ProcInputs, window: proc.ProcWindow, log) -> pd.DataFrame:
+    """AusWaves rows after ``window.rebuild_after`` (new + flag refresh) with their QC flags."""
+    rows = build_bulk(site, inputs.waves, window.rebuild_after)
     if not rows.empty:
-        n_prior = proc.apply_qc(rows, inputs.archive)
-        log.debug(f"QC window: {n_prior} previous row(s); new rows: {len(rows)}")
+        proc.finalise_flags(rows, window, log)
+        log.debug(f"rows rebuilt: {len(rows)} (new: {int((rows['time'] > window.after).sum())})")
     return rows
 
 
@@ -94,14 +96,16 @@ def main(run: logs.RunLog, args) -> None:
     def process(site: Site, ctx) -> None:
         window = proc.plan_processing_window(storage, site, now, args.after, ctx.at("plan"))
         inputs = extract(storage, site, window, now, ctx.at("extract"))
-        rows = transform(site, inputs, window.after, ctx.at("transform"))
-        if rows.empty:
+        rows = transform(site, inputs, window, ctx.at("transform"))
+        outcome = proc.load_daily_csvs(storage, site, rows, inputs.archive, window, ctx.at("load")) \
+            if not rows.empty else proc.LoadOutcome()
+        new = rows[rows["time"] > window.after] if not rows.empty else rows
+        if new.empty and not outcome.flags_updated:
             proc.report_no_new_data(run, site, window)
             return
-        outcome = proc.load_daily_csvs(storage, site, rows, inputs.archive, ctx.at("load"))
-        if outcome.written:
-            state_updates[(site.region, site.website_filename)].append(proc.state_update(site, rows))
-        proc.report(run, site, storage, rows, {}, outcome)
+        if outcome.written and not new.empty:
+            state_updates[(site.region, site.website_filename)].append(proc.state_update(site, new))
+        proc.report(run, site, storage, new, {}, outcome)
 
     for_each_site(run, sites, process)
     proc.save_state_updates(run, state_updates, INSTRUMENT, root)

@@ -22,7 +22,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'auswaves-common.ps1')
 
-$Chain = @('sofar-raw', 'sofar-proc', 'datawell-raw', 'datawell-proc', 'omc-raw', 'omc-proc',
+$Chain = @('sofar-raw', 'datawell-raw', 'omc-raw', 'qc', 'sofar-proc', 'datawell-proc', 'omc-proc',
            'buoys-csv-publish', 'alerts') | ForEach-Object { "auswaves-$_" }
 
 $envVars = Read-DotEnv -Path (Join-Path $RepoDir '.env')

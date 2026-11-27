@@ -3,7 +3,7 @@ REM ===========================================================================
 REM AusWaves pipelines launcher (Task Scheduler entry point)
 REM
 REM   auswaves-pipelines.bat chain           hourly chain, in order:
-REM       sofar-raw, sofar-proc, datawell-raw, datawell-proc, omc-raw, omc-proc,
+REM       sofar-raw, datawell-raw, omc-raw, qc, sofar-proc, datawell-proc, omc-proc,
 REM       buoys-csv-publish, alerts
 REM       (every step runs even if an earlier one failed; exit code = worst step)
 REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw or auswaves-sofar-raw
@@ -33,7 +33,7 @@ if defined AUSWAVES_REPO_DIR set "REPO_DIR=%AUSWAVES_REPO_DIR%"
 
 set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
 set "LAUNCHER_DIR=%SCRIPT_DIR%\launchers"
-set "CHAIN=sofar-raw sofar-proc datawell-raw datawell-proc omc-raw omc-proc buoys-csv-publish alerts"
+set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "CHECK_FLAGS="

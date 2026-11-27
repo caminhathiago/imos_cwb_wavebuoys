@@ -54,6 +54,7 @@ def build_bulk(site: Site, waves: pd.DataFrame, after: pd.Timestamp | None = Non
     out["buoy_id"] = site.serial
     for src, dst in COLUMN_MAP.items():
         out[dst] = pd.to_numeric(waves[src], errors="coerce").to_numpy() if src in waves else float("nan")
+    out["qf_waves"] = pd.to_numeric(waves["waves_qc"], errors="coerce").to_numpy() if "waves_qc" in waves         else float("nan")
     out["lat"] = site.deploy_lat
     out["lon"] = site.deploy_lon
     return out

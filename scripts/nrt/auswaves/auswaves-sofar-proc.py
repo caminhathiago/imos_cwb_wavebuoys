@@ -4,11 +4,14 @@ Per site, in order:
   plan       newest row in text_archive -> process wave records after it
              (no history -> last 24 h; --after overrides; at most 31 days);
   EXTRACT    raw_data for those days (waves, wind, surfaceTemp, partitionData for
-             hdr + embedded; sensorData) and the existing daily CSVs (needed for the
-             24 h QC window and to merge into);
+             hdr + embedded; sensorData) with the QC flags auswaves-qc.py archived for
+             them (qc/...), and the existing daily CSVs (to merge into);
   TRANSFORM  raw -> AusWaves rows (HDR preferred, embedded fills gaps -- see
-             transform/sofar.py), then MATLAB qaqc_uwa_waves_website over 24 h;
-  LOAD       merge into the daily CSVs (UTC days) -- S3 first, then local;
+             transform/sofar.py); QF_* = the archived QARTOD flags of the records used
+             (no flag -> 2 + warning); rows of the last 48 h are rebuilt too;
+  LOAD       add the new rows to the daily CSVs (UTC days) and refresh the QF_* fields of
+             the last 48 h (QC flags change while the rolling QC window moves) --
+             S3 first, then local;
   report     one status line per site in the run log.
 
 After all sites: record each site's newest row in
@@ -38,6 +41,7 @@ from wavebuoy_nrt.ingest.archive import load_raw
 SCRIPT = "auswaves-sofar-proc"
 INSTRUMENT = "sofar"
 STREAMS = ("waves", "wind", "surfaceTemp", "partitionData")
+QC_STREAMS = {"waves", "surfaceTemp"}      # + sensorData: flags attached for QF_*
 
 
 @dataclass
@@ -51,11 +55,12 @@ class ProcInputs:
 # =============================================================================
 
 def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: datetime, log) -> ProcInputs:
-    """raw_data tables for the window, and the existing daily CSVs."""
+    """raw_data tables for the window (with their QC flags), and the existing daily CSVs."""
     raw_days = proc.days_between(window.start, now)
-    raw = {(s, src): load_raw(storage, site.region, site.name, s, src, raw_days)
+    raw = {(s, src): (proc.load_raw_with_qc(storage, site, s, src, raw_days) if s in QC_STREAMS
+                      else load_raw(storage, site.region, site.name, s, src, raw_days))
            for s in STREAMS for src in ("hdr", "embedded")}
-    raw[("sensorData", None)] = load_raw(storage, site.region, site.name, "sensorData", None, raw_days)
+    raw[("sensorData", None)] = proc.load_raw_with_qc(storage, site, "sensorData", None, raw_days)
     archive = proc.read_archive(storage, site, window, now)
     log.debug(f"raw days: {len(raw_days)}; existing CSVs: "
               f"{sum(content is not None for content, _ in archive.values())}/{len(archive)}")
@@ -66,12 +71,13 @@ def extract(storage: AusWavesStorage, site: Site, window: proc.ProcWindow, now: 
 # TRANSFORM
 # =============================================================================
 
-def transform(site: Site, inputs: ProcInputs, after: pd.Timestamp, log) -> tuple[pd.DataFrame, dict]:
-    """New AusWaves rows (after ``after``) with QC flags; also the sources used per stream."""
-    rows, sources = build_bulk(site, inputs.raw, after)
+def transform(site: Site, inputs: ProcInputs, window: proc.ProcWindow, log) -> tuple[pd.DataFrame, dict]:
+    """AusWaves rows after ``window.rebuild_after`` (new rows + rows whose flags are
+    refreshed) with their QC flags; also the sources used per stream."""
+    rows, sources = build_bulk(site, inputs.raw, window.rebuild_after)
     if not rows.empty:
-        n_prior = proc.apply_qc(rows, inputs.archive)
-        log.debug(f"QC window: {n_prior} previous row(s); new rows: {len(rows)}")
+        proc.finalise_flags(rows, window, log)
+        log.debug(f"rows rebuilt: {len(rows)} (new: {int((rows['time'] > window.after).sum())})")
     return rows, sources
 
 
@@ -100,14 +106,16 @@ def main(run: logs.RunLog, args) -> None:
     def process(site: Site, ctx) -> None:
         window = proc.plan_processing_window(storage, site, now, args.after, ctx.at("plan"))
         inputs = extract(storage, site, window, now, ctx.at("extract"))
-        rows, sources = transform(site, inputs, window.after, ctx.at("transform"))
-        if rows.empty:
+        rows, sources = transform(site, inputs, window, ctx.at("transform"))
+        outcome = proc.load_daily_csvs(storage, site, rows, inputs.archive, window, ctx.at("load")) \
+            if not rows.empty else proc.LoadOutcome()
+        new = rows[rows["time"] > window.after] if not rows.empty else rows
+        if new.empty and not outcome.flags_updated:
             proc.report_no_new_data(run, site, window)
             return
-        outcome = proc.load_daily_csvs(storage, site, rows, inputs.archive, ctx.at("load"))
-        if outcome.written:
-            state_updates[(site.region, site.website_filename)].append(proc.state_update(site, rows))
-        proc.report(run, site, storage, rows, sources, outcome)
+        if outcome.written and not new.empty:
+            state_updates[(site.region, site.website_filename)].append(proc.state_update(site, new))
+        proc.report(run, site, storage, new, sources, outcome)
 
     for_each_site(run, sites, process)
     proc.save_state_updates(run, state_updates, INSTRUMENT, root)

@@ -34,6 +34,8 @@ def nearest_index(targets: pd.Series, source_times: pd.Series, tolerance: pd.Tim
 
 
 def take(source: pd.DataFrame, idx: np.ndarray, column: str) -> np.ndarray:
-    """Values of ``column`` at positions ``idx`` (NaN where idx == -1)."""
-    values = source[column].to_numpy(dtype=float) if (not source.empty and column in source) else np.array([])
+    """Values of ``column`` at positions ``idx`` (NaN where idx == -1 or the column is missing)."""
+    if source.empty or column not in source:
+        return np.full(len(idx), np.nan)
+    values = source[column].to_numpy(dtype=float)
     return np.array([values[j] if j >= 0 else np.nan for j in idx], dtype=float)

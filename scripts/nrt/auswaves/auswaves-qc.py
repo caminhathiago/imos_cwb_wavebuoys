@@ -1,0 +1,181 @@
+"""AusWaves -- QARTOD QC of every raw stream: raw_data -> qc/ (flags only).
+
+Runs hourly in the chain after the *-raw scripts and before the *-proc scripts. Every raw
+stream and processing source is qualified on its own (HDR and embedded separately); the
+products (AusWaves CSVs now, AODN later) pick the flags of the records they use.
+
+Per site (Sofar, Datawell and OMC sites of buoys_metadata.csv), in order:
+  plan       re-qualify window = last --hours (default 48 h, longer than the 24 h raw
+             re-fetch, so late and re-fetched records are always re-checked; the spike test
+             needs the next point, so the newest flags change on the next run); the tests'
+             look-back (mean/std window, flat-line time) is read before it but its flags are
+             not rewritten ("historical flags are not changed");
+             qc config = qc_config.csv rows of the site's ``qc_config_id``;
+  EXTRACT    raw_data of the streams with QC'd variables (see auswaves/qc_streams.py);
+  TRANSFORM  raw -> internal variables -> tests + summaries (auswaves/qc.py);
+  LOAD       qc/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv: rows in the window
+             replaced, rows before kept; a file is only written when it changes --
+             S3 first, then local;
+  report     one status line per site in the run log.
+
+The qc config file is AUSWAVES_QC_CONFIG (.env), else METADATA_PATH/qc_config.csv;
+--qc-config overrides both.
+
+Usage: python auswaves-qc.py [-s Site ...] [--instruments sofar datawell omc] [--hours 48]
+                             [--start ISO --end ISO] [--qc-config FILE] [--dry-run] [--no-email]
+"""
+
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+
+from wavebuoy_nrt.auswaves import qc
+from wavebuoy_nrt.auswaves.proc import days_between
+from wavebuoy_nrt.auswaves.qc_streams import STREAMS, qualify, write_qc_days
+from wavebuoy_nrt.core import logs, paths
+from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage, parse_utc
+from wavebuoy_nrt.core.metadata import Site, load_sites
+from wavebuoy_nrt.core.ops import for_each_site, run_script
+from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.archive import load_raw
+
+SCRIPT = "auswaves-qc"
+INSTRUMENTS = ("sofar", "datawell", "omc")
+NEIGHBOUR_MARGIN = timedelta(hours=6)   # rate of change / spike neighbours before the window
+SUMMARIES = ("waves_qc", "partitions_qc", "surface_temp_qc", "bottom_temp_qc")
+
+
+# =============================================================================
+# plan
+# =============================================================================
+
+def plan(site: Site, args, now: datetime, log) -> tuple[qc.QcConfig, pd.Timestamp, pd.Timestamp, list]:
+    if site.qc_config_id is None:
+        raise ValueError("qc_config_id is empty in buoys_metadata.csv")
+    config = qc.load_qc_config(args.qc_config, site.qc_config_id)
+    end = parse_utc(args.end) or pd.Timestamp(now)
+    start = parse_utc(args.start) or end - timedelta(hours=args.hours)
+    lookback = timedelta(hours=config.lookback_hours()) + NEIGHBOUR_MARGIN
+    raw_days = days_between((start - lookback).to_pydatetime(), end.to_pydatetime())
+    log.debug(f"qc config {config.config_id} ({config.version}): {', '.join(config.thresholds)}; "
+              f"window {start:%Y-%m-%d %H:%M}..{end:%Y-%m-%d %H:%M} UTC; look-back {lookback}; "
+              f"raw days {raw_days[0]}..{raw_days[-1]}")
+    return config, start, end, raw_days
+
+
+# =============================================================================
+# EXTRACT + TRANSFORM + LOAD (per stream)
+# =============================================================================
+
+def qualify_site(storage: AusWavesStorage, site: Site, config: qc.QcConfig, start: pd.Timestamp,
+                 end: pd.Timestamp, raw_days: list, ctx) -> dict:
+    outcome = {"streams": {}, "results": [], "unchanged": 0}
+    for spec in STREAMS[site.type]:
+        for source in spec.sources:
+            label = f"{spec.stream}/{source}" if source else spec.stream
+            raw = load_raw(storage, site.region, site.name, spec.stream, source, raw_days)        # EXTRACT
+            flags = qualify(raw, spec, config, source)                                          # TRANSFORM
+            if flags.empty:
+                ctx.at("transform").debug(f"{label}: no data or no enabled variables")
+                continue
+            in_window = flags[(flags["_t"] >= start) & (flags["_t"] <= end)]
+            if in_window.empty:
+                ctx.at("transform").debug(f"{label}: no records in the window")
+                continue
+            results, n_rows, unchanged = write_qc_days(storage, site.region, site.name, spec.stream,   # LOAD
+                                                       source, flags, start, end)
+            outcome["results"] += results
+            outcome["unchanged"] += unchanged
+            counts = {c: Counter(in_window[c].dropna().astype(int)) for c in SUMMARIES if c in in_window}
+            outcome["streams"][label] = (len(in_window), counts)
+            for r in results:
+                for err in r.errors:
+                    ctx.at("load").warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3")
+                                                       else "LocalWriteFailed"})
+    return outcome
+
+
+# =============================================================================
+# report
+# =============================================================================
+
+def _counts(c: Counter) -> str:
+    return "/".join(f"{k}:{c[k]}" for k in sorted(c))
+
+
+def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, config: qc.QcConfig, outcome: dict) -> None:
+    if not outcome["streams"]:
+        run.set_site_status(site.name, logs.NO_NEW_DATA, f"no raw records in the window (qc config {config.config_id})")
+        return
+    s3_failed = any(r.s3_ok is False for r in outcome["results"])
+    local_failed = any(not r.local_ok for r in outcome["results"])
+    parts = []
+    for label, (n, counts) in outcome["streams"].items():
+        flags = " ".join(f"{c.removesuffix('_qc')}[{_counts(v)}]" for c, v in counts.items())
+        parts.append(f"{label} {n} {flags}".strip())
+    s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if s3_failed else "ok")
+    detail = (f"config {config.config_id} ({config.version}) | " + " | ".join(parts)
+              + f" | files written {len(outcome['results'])}, unchanged {outcome['unchanged']}"
+              + f" | S3 {s3} | local {'FAILED' if local_failed else 'ok'}")
+    status = logs.ERROR if (s3_failed and local_failed) else logs.WARNING if (s3_failed or local_failed) else logs.OK
+    run.set_site_status(site.name, status, detail)
+
+
+# =============================================================================
+# main
+# =============================================================================
+
+def parse_args():
+    p = base_parser(__doc__.splitlines()[0])
+    p.add_argument("--instruments", nargs="+", default=list(INSTRUMENTS), choices=INSTRUMENTS)
+    p.add_argument("--hours", type=float, default=48, help="re-qualify window (default 48 h)")
+    p.add_argument("--start", default=None, help="window start (ISO, UTC), e.g. to backfill")
+    p.add_argument("--end", default=None, help="window end (ISO, UTC; default now)")
+    p.add_argument("--qc-config", default=None,
+                   help=f"qc_config csv (default: {qc.QC_CONFIG_ENV}, else METADATA_PATH/qc_config.csv)")
+    args = p.parse_args()
+    args.qc_config = str(args.qc_config or qc.default_qc_config_file())
+    return args
+
+
+def _sites(args) -> list[Site]:
+    sites = []
+    for instrument in args.instruments:
+        all_of_type = load_sites(instrument, args.metadata_file)
+        if args.sites:
+            all_of_type = [s for s in all_of_type if s.name in args.sites]
+        sites += all_of_type
+    if args.sites:
+        unknown = sorted(set(args.sites) - {s.name for s in sites})
+        if unknown:
+            raise ValueError(f"sites not found for {args.instruments}: {unknown}")
+    return sites
+
+
+def main(run: logs.RunLog, args) -> None:
+    now = datetime.now(timezone.utc)
+    root = local_root(args)
+    storage = make_storage(args)
+    sites = _sites(args)
+    run.header(
+        sites=len(sites),
+        qc_config=args.qc_config,
+        storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
+    )
+
+    def process(site: Site, ctx) -> None:
+        config, start, end, raw_days = plan(site, args, now, ctx.at("plan"))
+        outcome = qualify_site(storage, site, config, start, end, raw_days, ctx)
+        report(run, site, storage, config, outcome)
+
+    for_each_site(run, sites, process)
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    sys.exit(run_script(SCRIPT, lambda run: main(run, args), local_root=local_root(args),
+                        send_emails=not args.no_email))
