@@ -51,7 +51,7 @@ from wavebuoy_nrt.ingest.archive import load_raw
 SCRIPT = "auswaves-qc"
 INSTRUMENTS = ("sofar", "datawell", "omc")
 NEIGHBOUR_MARGIN = timedelta(hours=6)   # rate of change / spike neighbours before the window
-SUMMARIES = ("waves_qc", "sea_qc", "swell_qc", "surface_temp_qc", "bottom_temp_qc")
+SUMMARIES = ("waves_qc", "sea_qc", "swell_qc", "surface_temp_qc", "bottom_temp_qc", "position_qc")
 
 
 # =============================================================================
@@ -85,7 +85,8 @@ def qualify_site(storage: AusWavesStorage, site: Site, config: qc.QcConfig, star
             label = f"{spec.stream}/{source}" if source else spec.stream
             raw = load_raw(storage, site.region, site.name, spec.stream, source, raw_days)        # EXTRACT
             bulk = qualified.get((spec.bulk_from, source)) if spec.bulk_from else None
-            flags = qualify(raw, spec, config, source, bulk)                                    # TRANSFORM
+            flags = qualify(raw, spec, config, source, bulk,                                    # TRANSFORM
+                            deployment=(site.deploy_lat, site.deploy_lon, site.deploy_depth))
             qualified[(spec.stream, source)] = flags
             if flags.empty:
                 ctx.at("transform").debug(f"{label}: no data or no enabled variables")
