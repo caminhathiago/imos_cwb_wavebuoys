@@ -23,8 +23,15 @@ REM   AUSWAVES_REPO_DIR     repository folder       (default: C:\cwb\imos_cwb_wa
 REM   AUSWAVES_LOCAL_ROOT   local root for the launcher logs/checks (default: from .env)
 REM   AUSWAVES_EXTRA_ARGS   extra arguments for every script (e.g. --no-email)
 REM   AUSWAVES_LAUNCHER_NO_EMAIL=1   the launcher check does not email
+REM   AUSWAVES_ARGS_<name>  extra arguments for one script only, e.g.
+REM                         AUSWAVES_ARGS_alerts=--no-email
+REM
+REM Machine-specific settings: if auswaves-pipelines.local.cmd exists next to this file
+REM (git-ignored; e.g. a developer PC), it is called first and may set any of the
+REM variables above. The VM does not need one.
 REM ===========================================================================
 setlocal EnableExtensions
+if exist "%~dp0auswaves-pipelines.local.cmd" call "%~dp0auswaves-pipelines.local.cmd"
 
 set "PYTHON_EXEC=C:\venvs\.cwb_aodn_nrt\Scripts\python.exe"
 set "REPO_DIR=C:\cwb\imos_cwb_wavebuoys"
@@ -89,7 +96,9 @@ set "CONSOLE_LOG=%LOG_DIR%\%SCRIPT%_last.log"
 echo [%DATE% %TIME%] %SCRIPT% START run_id=%AUSWAVES_RUN_ID% >> "%HISTORY%"
 echo [STARTED] %DATE% %TIME% %SCRIPT%
 
-"%PYTHON_EXEC%" "%SCRIPT_DIR%\%SCRIPT%.py" %AUSWAVES_EXTRA_ARGS% > "%CONSOLE_LOG%" 2>&1
+set "STEP_ARGS="
+call set "STEP_ARGS=%%AUSWAVES_ARGS_%NAME%%%"
+"%PYTHON_EXEC%" "%SCRIPT_DIR%\%SCRIPT%.py" %AUSWAVES_EXTRA_ARGS% %STEP_ARGS% > "%CONSOLE_LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%LAUNCHER_DIR%\auswaves-launcher-check.ps1" -Script "%SCRIPT%" -RunId "%AUSWAVES_RUN_ID%" -ExitCode %RC% -ConsoleLog "%CONSOLE_LOG%" -RepoDir "%REPO_DIR%" -LocalRoot "%LOCAL_ROOT%" %CHECK_FLAGS% >> "%HISTORY%" 2>&1

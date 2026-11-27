@@ -14,12 +14,20 @@
   Both run whether the user is logged on or not (you are asked for the account password,
   which Task Scheduler stores; nothing is written to disk by this script). Use -WhatIf to
   only print what would be registered.
+
+  -LoggedOnOnly  run only while that user is logged on (no password stored; e.g. a developer
+                 PC left logged in with the screen locked)
+  Both tasks wake the computer if it sleeps (when wake timers are allowed).
+
+  Developer PC example (repo elsewhere, settings in launchers\auswaves-pipelines.local.cmd):
+      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -RepoDir C:\Users\<you>\cwb\imos_cwb_wavebuoys -LoggedOnOnly
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $RepoDir = 'C:\cwb\imos_cwb_wavebuoys',
     [string] $TaskFolder = '\AusWaves\',
-    [string] $User = "$env:USERDOMAIN\$env:USERNAME"
+    [string] $User = "$env:USERDOMAIN\$env:USERNAME",
+    [switch] $LoggedOnOnly
 )
 $ErrorActionPreference = 'Stop'
 
@@ -47,7 +55,7 @@ $chainAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$bat
 $chainTrigger = New-RepeatingTrigger -At $today.AddMinutes(10) -Every (New-TimeSpan -Hours 1)
 $chainSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 50) -StartWhenAvailable -DontStopOnIdleEnd `
-    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
 # ---------------------------------------------------------------- watchdog
 $wdAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
@@ -55,21 +63,31 @@ $wdAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
 $wdTrigger = New-RepeatingTrigger -At $today.AddMinutes(25) -Every (New-TimeSpan -Minutes 30)
 $wdSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -StartWhenAvailable `
-    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
-Write-Output "Account: $User"
+Write-Output ("Account: $User" + $(if ($LoggedOnOnly) { '  (only while logged on, no password stored)' } else { '' }))
 Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:10, 50 min limit, no overlap)"
 Write-Output "Watchdog: $watchdog   (every 30 min at hh:25/hh:55, 5 min limit)"
 
 if ($PSCmdlet.ShouldProcess("$TaskFolder (2 tasks)", 'Register scheduled tasks')) {
-    $cred = Get-Credential -UserName $User -Message 'Account the AusWaves tasks run under (password is stored by Task Scheduler)'
-    $password = $cred.GetNetworkCredential().Password
-    Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
-        -Trigger $chainTrigger -Settings $chainSettings -User $cred.UserName -Password $password -RunLevel Limited `
-        -Description 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts' -Force | Out-Null
-    Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
-        -Trigger $wdTrigger -Settings $wdSettings -User $cred.UserName -Password $password -RunLevel Limited `
-        -Description 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale' -Force | Out-Null
+    $chainDesc = 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts'
+    $wdDesc = 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale'
+    if ($LoggedOnOnly) {
+        $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
+            -Trigger $chainTrigger -Settings $chainSettings -Principal $principal -Description $chainDesc -Force | Out-Null
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
+            -Trigger $wdTrigger -Settings $wdSettings -Principal $principal -Description $wdDesc -Force | Out-Null
+    } else {
+        $cred = Get-Credential -UserName $User -Message 'Account the AusWaves tasks run under (password is stored by Task Scheduler)'
+        $password = $cred.GetNetworkCredential().Password
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
+            -Trigger $chainTrigger -Settings $chainSettings -User $cred.UserName -Password $password -RunLevel Limited `
+            -Description $chainDesc -Force | Out-Null
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
+            -Trigger $wdTrigger -Settings $wdSettings -User $cred.UserName -Password $password -RunLevel Limited `
+            -Description $wdDesc -Force | Out-Null
+    }
     Get-ScheduledTask -TaskPath $TaskFolder | Select-Object TaskPath, TaskName, State | Format-Table -AutoSize
     Write-Output "Test now with:  Start-ScheduledTask -TaskPath '$TaskFolder' -TaskName 'AusWaves chain'"
 }
