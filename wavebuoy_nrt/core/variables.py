@@ -11,12 +11,13 @@ only used at the edges:
 QC attributes:
 
   group     QC summary group: the ``<group>_qc`` column summarises the ``<var>_qc`` of the
-            group's variables (waves -> QF_waves / WAVE_quality_control, surface_temp ->
-            QF_sst / TEMP_quality_control, bottom_temp -> QF_bott_temp, partitions -> not
-            published yet)
+            group's enabled variables (waves -> QF_waves / WAVE_quality_control,
+            surface_temp -> QF_sst / TEMP_quality_control, bottom_temp -> QF_bott_temp,
+            sea / swell -> sea_qc / swell_qc, not published yet)
   circular  directions in degrees (differences wrapped to [-180, 180), circular mean/std)
-  anchor    QARTOD waves test 19: if the anchor wave height fails the range test, every
-            parameter anchored to it is failed (4) too
+
+Which parameters fail the whole row when they fail the gross range test is set in the qc
+config (``gross_range_fails_row``), not here.
 """
 
 from __future__ import annotations
@@ -32,33 +33,35 @@ class Variable:
     auswaves: str | None
     group: str
     circular: bool = False
-    anchor: str | None = None
 
 
 WAVES = "waves"
-PARTITIONS = "partitions"
+SEA = "sea"
+SWELL = "swell"
 SURFACE_TEMP = "surface_temp"
 BOTTOM_TEMP = "bottom_temp"
+GROUPS = (WAVES, SEA, SWELL, SURFACE_TEMP, BOTTOM_TEMP)
 
-# groups where a missing value of an enabled variable fails the whole row (user decision)
-MISSING_FAILS_GROUP = {WAVES, PARTITIONS}
+# wave groups: a missing value of an enabled variable fails the row (user decision);
+# out-of-range non-row-failing parameters are suspect (QARTOD waves test 19)
+WAVE_GROUPS = {WAVES, SEA, SWELL}
 
 VARIABLES: tuple[Variable, ...] = (
-    Variable("hsig", "WSSH", "hs", "Hsig (m)", WAVES, anchor="hsig"),
-    Variable("tp", "WPPE", "tp", "Tp (s)", WAVES, anchor="hsig"),
-    Variable("tm", "WPFM", "tm", "Tm (s)", WAVES, anchor="hsig"),
-    Variable("dp", "WPDI", "dp", "Dp (deg)", WAVES, circular=True, anchor="hsig"),
-    Variable("dpspr", "WPDS", "dpspr", "DpSpr (deg)", WAVES, anchor="hsig"),
-    Variable("dm", "SSWMD", "dm", "Dm (deg)", WAVES, circular=True, anchor="hsig"),
-    Variable("dmspr", "WMDS", "dmspr", "DmSpr (deg)", WAVES, anchor="hsig"),
-    Variable("hsig_sea", "WSSHS", "hsSea", "Hsig_sea (m)", PARTITIONS, anchor="hsig_sea"),
-    Variable("hsig_swell", "WSSHSW", "hsSwell", "Hsig_swell (m)", PARTITIONS, anchor="hsig_swell"),
-    Variable("tm_sea", "WPFMS", "tmSea", "Tm_sea (s)", PARTITIONS, anchor="hsig_sea"),
-    Variable("tm_swell", "WPFMSW", "tmSwell", "Tm_swell (s)", PARTITIONS, anchor="hsig_swell"),
-    Variable("dm_sea", "SSWMDS", "dmSea", "Dm_sea (deg)", PARTITIONS, circular=True, anchor="hsig_sea"),
-    Variable("dm_swell", "SSWMDSW", "dmSwell", "Dm_swell (deg)", PARTITIONS, circular=True, anchor="hsig_swell"),
-    Variable("dmspr_sea", None, None, "DmSpr_sea (deg)", PARTITIONS, anchor="hsig_sea"),
-    Variable("dmspr_swell", None, None, "DmSpr_swell (deg)", PARTITIONS, anchor="hsig_swell"),
+    Variable("hsig", "WSSH", "hs", "Hsig (m)", WAVES),
+    Variable("tp", "WPPE", "tp", "Tp (s)", WAVES),
+    Variable("tm", "WPFM", "tm", "Tm (s)", WAVES),
+    Variable("dp", "WPDI", "dp", "Dp (deg)", WAVES, circular=True),
+    Variable("dpspr", "WPDS", "dpspr", "DpSpr (deg)", WAVES),
+    Variable("dm", "SSWMD", "dm", "Dm (deg)", WAVES, circular=True),
+    Variable("dmspr", "WMDS", "dmspr", "DmSpr (deg)", WAVES),
+    Variable("hsig_sea", "WSSHS", "hsSea", "Hsig_sea (m)", SEA),
+    Variable("tm_sea", "WPFMS", "tmSea", "Tm_sea (s)", SEA),
+    Variable("dm_sea", "SSWMDS", "dmSea", "Dm_sea (deg)", SEA, circular=True),
+    Variable("dmspr_sea", "WMDSS", "dmsprSea", "DmSpr_sea (deg)", SEA),          # code: ours (no AODN code)
+    Variable("hsig_swell", "WSSHSW", "hsSwell", "Hsig_swell (m)", SWELL),
+    Variable("tm_swell", "WPFMSW", "tmSwell", "Tm_swell (s)", SWELL),
+    Variable("dm_swell", "SSWMDSW", "dmSwell", "Dm_swell (deg)", SWELL, circular=True),
+    Variable("dmspr_swell", "WMDSSW", "dmsprSwell", "DmSpr_swell (deg)", SWELL),  # code: ours (no AODN code)
     Variable("sst", "TEMP", "surf_temp", "SST (degC)", SURFACE_TEMP),
     Variable("bott_temp", "TEMP_bottom", "bottom_temp", "Bottom Temp (degC)", BOTTOM_TEMP),
 )

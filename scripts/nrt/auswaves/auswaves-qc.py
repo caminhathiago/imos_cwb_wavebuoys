@@ -11,8 +11,8 @@ Per site (Sofar, Datawell and OMC sites of buoys_metadata.csv), in order:
              look-back (mean/std window, flat-line time) is read before it but its flags are
              not rewritten ("historical flags are not changed");
              qc config = qc_config.csv rows of the site's ``qc_config_id``;
-  EXTRACT    raw_data of the streams with QC'd variables (see auswaves/qc_streams.py);
-  TRANSFORM  raw -> internal variables -> tests + summaries (auswaves/qc.py);
+  EXTRACT    raw_data of the streams with QC'd variables (see wavebuoy_nrt/qc/streams.py);
+  TRANSFORM  raw -> internal variables -> tests + summaries (wavebuoy_nrt/qc/qc.py);
   LOAD       qc/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv: rows in the window
              replaced, rows before kept; a file is only written when it changes --
              S3 first, then local;
@@ -23,6 +23,11 @@ The qc config file is AUSWAVES_QC_CONFIG (.env), else METADATA_PATH/qc_config.cs
 
 Usage: python auswaves-qc.py [-s Site ...] [--instruments sofar datawell omc] [--hours 48]
                              [--start ISO --end ISO] [--qc-config FILE] [--dry-run] [--no-email]
+
+Re-qualify one site over any period (e.g. after a qc config change), then push the new
+flags into the AusWaves CSVs:
+    python auswaves-qc.py -s Hillarys --start 2026-11-01 --end 2026-11-10
+    python auswaves-sofar-proc.py -s Hillarys --refresh-flags-from 2026-11-01
 """
 
 from __future__ import annotations
@@ -33,9 +38,9 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import qc
+from wavebuoy_nrt.qc import qc
 from wavebuoy_nrt.auswaves.proc import days_between
-from wavebuoy_nrt.auswaves.qc_streams import STREAMS, qualify, write_qc_days
+from wavebuoy_nrt.qc.streams import STREAMS, qualify, write_qc_days
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage, parse_utc
 from wavebuoy_nrt.core.metadata import Site, load_sites
@@ -46,7 +51,7 @@ from wavebuoy_nrt.ingest.archive import load_raw
 SCRIPT = "auswaves-qc"
 INSTRUMENTS = ("sofar", "datawell", "omc")
 NEIGHBOUR_MARGIN = timedelta(hours=6)   # rate of change / spike neighbours before the window
-SUMMARIES = ("waves_qc", "partitions_qc", "surface_temp_qc", "bottom_temp_qc")
+SUMMARIES = ("waves_qc", "sea_qc", "swell_qc", "surface_temp_qc", "bottom_temp_qc")
 
 
 # =============================================================================
@@ -74,11 +79,14 @@ def plan(site: Site, args, now: datetime, log) -> tuple[qc.QcConfig, pd.Timestam
 def qualify_site(storage: AusWavesStorage, site: Site, config: qc.QcConfig, start: pd.Timestamp,
                  end: pd.Timestamp, raw_days: list, ctx) -> dict:
     outcome = {"streams": {}, "results": [], "unchanged": 0}
+    qualified: dict[tuple[str, str | None], pd.DataFrame] = {}   # for the sea/swell <- bulk waves rule
     for spec in STREAMS[site.type]:
         for source in spec.sources:
             label = f"{spec.stream}/{source}" if source else spec.stream
             raw = load_raw(storage, site.region, site.name, spec.stream, source, raw_days)        # EXTRACT
-            flags = qualify(raw, spec, config, source)                                          # TRANSFORM
+            bulk = qualified.get((spec.bulk_from, source)) if spec.bulk_from else None
+            flags = qualify(raw, spec, config, source, bulk)                                    # TRANSFORM
+            qualified[(spec.stream, source)] = flags
             if flags.empty:
                 ctx.at("transform").debug(f"{label}: no data or no enabled variables")
                 continue

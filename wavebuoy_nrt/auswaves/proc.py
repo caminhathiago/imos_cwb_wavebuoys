@@ -23,8 +23,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import qc, writer
-from wavebuoy_nrt.auswaves.qc_streams import attach_qc, load_qc
+from wavebuoy_nrt.auswaves import writer
+from wavebuoy_nrt.qc import qc
+from wavebuoy_nrt.qc.streams import attach_qc, load_qc
 from wavebuoy_nrt.auswaves.buoys_csv import update_state
 from wavebuoy_nrt.auswaves.text_archive import latest_text_archive_time, read_text_archive_day
 from wavebuoy_nrt.core import logs, paths
@@ -82,8 +83,13 @@ def days_between(start: datetime, end: datetime) -> list[date]:
 # =============================================================================
 
 def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, after_arg: str | None,
-                           log) -> ProcWindow:
-    """Records after the newest archived row (no archive -> last 24 h; --after overrides)."""
+                           log, refresh_flags_from: str | None = None) -> ProcWindow:
+    """Records after the newest archived row (no archive -> last 24 h; --after overrides).
+
+    QC flags of the rows already archived are refreshed for the last 48 h, or from
+    ``refresh_flags_from`` (--refresh-flags-from, e.g. after re-running auswaves-qc.py
+    over an older period) if that is earlier.
+    """
     last = latest_text_archive_time(storage, site.region, site.name, now.date())
     if after_arg:
         after = parse_utc(after_arg)
@@ -97,6 +103,8 @@ def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, 
         log.warning(f"last archived row {after:%Y-%m-%d %H:%M} UTC is older than {MAX_DAYS.days} days; "
                     f"processing only the last {MAX_DAYS.days} days", extra={"error_type": "LongGap"})
     refresh_from = pd.Timestamp(now - FLAG_REFRESH)
+    if refresh_flags_from:
+        refresh_from = min(refresh_from, parse_utc(refresh_flags_from))
     rebuild_after = min(after, refresh_from)
     start = min(start, rebuild_after.to_pydatetime())
     log.debug(f"last archived: {last}; processing records after {after}; "
@@ -131,17 +139,19 @@ def read_archive(storage: AusWavesStorage, site: Site, window: ProcWindow, now: 
 def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
     """New rows (after ``window.after``) without a QC flag -> 2 (value present) or 9 (value
     missing); returns how many new rows had no flag (logged as a warning: auswaves-qc.py did
-    not run or failed for this site). Rebuilt older rows keep NaN = "leave the CSV flag as is".
+    not run or failed for this site). Rebuilt older rows: a missing value -> 9 too, but a value
+    without a flag keeps NaN = "leave the CSV flag as is" (never overwritten with 2).
     """
     new = (rows["time"] > window.after).to_numpy()
     missing_any = np.zeros(len(rows), dtype=bool)
     for flag_col, value_col in FLAG_COLUMNS.items():
         flags = rows[flag_col].to_numpy(dtype=float) if flag_col in rows else np.full(len(rows), np.nan)
         values = rows[value_col].to_numpy(dtype=float) if value_col in rows else np.full(len(rows), np.nan)
-        no_flag = np.isnan(flags) & new
         has_value = ~np.isnan(values) & (values != writer.FILL_VALUE)
-        flags = np.where(no_flag, np.where(has_value, qc.NOT_EVALUATED, qc.MISSING), flags)
-        missing_any |= no_flag & has_value
+        flags = np.where(np.isnan(flags) & ~has_value, qc.MISSING, flags)
+        no_flag = np.isnan(flags) & new
+        flags = np.where(no_flag, qc.NOT_EVALUATED, flags)
+        missing_any |= no_flag
         rows[flag_col] = flags
     n = int(missing_any.sum())
     if n:
