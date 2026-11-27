@@ -178,10 +178,13 @@ def load_daily_csvs(storage: AusWavesStorage, site: Site, rows: pd.DataFrame, ar
         updates = {int(r["time"].timestamp()): {c: r[c] for c in FLAG_COLUMNS if c in r and pd.notna(r[c])}
                    for r in old.to_dict("records")}
         content, n, n_upd = writer.render_daily_csv(new, existing, flag_updates=updates)
+        relpath = paths.text_archive_relpath(site.region, site.name, day)
         if n or n_upd:
-            outcome.results.append(storage.write_bytes(paths.text_archive_relpath(site.region, site.name, day), content))
+            outcome.results.append(storage.write_bytes(relpath, content))
             outcome.added += n
             outcome.flags_updated += n_upd
+        else:
+            storage.sync_local(relpath, existing)
     for r in outcome.results:
         for err in r.errors:
             log.warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})

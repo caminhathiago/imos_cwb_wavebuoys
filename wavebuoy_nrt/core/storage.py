@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import paths
-from wavebuoy_nrt.auswaves.s3 import AusWavesS3
+from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.aws.s3 import AusWavesS3
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,26 @@ class AusWavesStorage:
 
         return result
 
+    def sync_local(self, relpath: str, data: bytes | None) -> bool:
+        """Local self-healing: ``data`` is the current (S3) content of a file that needs no
+        write; if the local copy is missing or differs (e.g. an earlier local write failed
+        because the file was open in Excel), rewrite the local copy only -- no S3 request.
+        Returns True if the local copy was repaired. A failure is logged as a warning.
+        """
+        if self.s3 is None or not data:
+            return False
+        path = paths.local_path(relpath, self.local_root)
+        try:
+            if path.exists() and path.read_bytes() == data:
+                return False
+            atomic_write_bytes(path, data)
+            logger.info("local copy repaired from S3: %s", relpath)
+            return True
+        except Exception as e:
+            logger.warning("local copy of %s is out of date and could not be repaired: %s: %s",
+                           relpath, type(e).__name__, e, extra={"error_type": "LocalWriteFailed"})
+            return False
+
     # ------------------------------------------------------- tabular (raw) data
     def upsert_csv(
         self,
@@ -140,11 +160,13 @@ class AusWavesStorage:
 
         Values are kept as text exactly as first written; rows already present
         (same ``key_cols``) are never modified. Returns (WriteResult or None if
-        nothing new, number of rows added).
+        nothing new, number of rows added). Nothing new -> the local copy is still
+        checked against S3 (``sync_local``).
         """
         existing_bytes = self.read_bytes(relpath)
         merged, n_new = merge_csv_tables(existing_bytes, new_data, key_cols, sort_cols)
         if n_new == 0:
+            self.sync_local(relpath, existing_bytes)
             return None, 0
         return self.write_bytes(relpath, merged), n_new
 
