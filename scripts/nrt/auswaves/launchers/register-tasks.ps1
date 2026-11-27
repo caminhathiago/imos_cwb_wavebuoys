@@ -5,7 +5,7 @@
 
       powershell -ExecutionPolicy Bypass -File register-tasks.ps1
 
-  Tasks (folder \AusWaves\):
+  Tasks (Task Scheduler Library > auswaves, i.e. folder \auswaves\):
     "AusWaves chain"     hourly at hh:10 -> auswaves-pipelines.bat chain
                          no new instance while one is running; stopped after 50 min
     "AusWaves watchdog"  every 30 min (hh:25, hh:55) -> auswaves-watchdog.ps1
@@ -25,7 +25,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $RepoDir = 'C:\cwb\imos_cwb_wavebuoys',
-    [string] $TaskFolder = '\AusWaves\',
+    [string] $TaskFolder = '\auswaves\',
     [string] $User = "$env:USERDOMAIN\$env:USERNAME",
     [switch] $LoggedOnOnly
 )
