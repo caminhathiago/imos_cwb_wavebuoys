@@ -244,7 +244,8 @@ def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m:
         a["spectral_analysis_technique"] = "Fast Fourier Transform"
         a["spectral_analysis_technique_reference"] = (
             "Kuik, A. J., van Vledder, G. P., & Holthuijsen, L. H. (1988). A Method for the Routine Analysis of "
-            "Pitch-and-Roll Buoy Wave Data, Journal of Physical Oceanography, 18(7), 1020-1034.")
+            "Pitch-and-Roll Buoy Wave Data, Journal of Physical Oceanography, 18(7), 1020-1034. Retrieved Feb 21, "
+            "2022, from https://journals.ametsoc.org/view/journals/phoc/18/7/1520-0485_1988_018_1020_amftra_2_0_co_2.xml")
     # missing sheet values -> template fallback (as production), else dropped; a template
     # placeholder such as "{hull_serial_number}" is never written: NaN instead (as production)
     template = attrs_template(product).get("general_attributes", {})
