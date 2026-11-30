@@ -117,14 +117,23 @@ def deployment_files(site: Site) -> list[str]:
 
 
 @lru_cache(maxsize=None)
-def _read_sheet(path: str) -> dict:
-    df = pd.read_excel(path)
-    value_col = df.filter(regex="Metadata").columns[0]
-    return dict(zip(df["Parameter"].astype(str), df[value_col]))
+def _read_sheet(path: str) -> dict | None:
+    """Parameter -> value; None for a non-standard sheet (no 'Parameter' / 'Metadata ...' column,
+    e.g. the old multi-site sheets)."""
+    df = pd.read_excel(path, engine="openpyxl")
+    value_cols = df.filter(regex="Metadata").columns
+    if "Parameter" not in df or len(value_cols) == 0:
+        return None
+    return dict(zip(df["Parameter"].astype(str), df[value_cols[0]]))
 
 
 def deployments(site: Site) -> list[Deployment]:
-    return [Deployment(f, _deploy_date(f), _read_sheet(f)) for f in deployment_files(site)]
+    """Standard deployment sheets of a site, oldest first (non-standard sheets are skipped)."""
+    deps = [Deployment(f, _deploy_date(f), v) for f in deployment_files(site)
+            if (v := _read_sheet(f)) is not None]
+    if not deps:
+        raise MetadataMissing(f"no standard deployment sheet (Parameter / 'Metadata Wave Buoy' columns) for {site.name}")
+    return deps
 
 
 def deployment_for(deps: list[Deployment], month: pd.Period) -> Deployment | None:

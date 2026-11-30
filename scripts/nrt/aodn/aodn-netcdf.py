@@ -22,8 +22,8 @@ Per site, in order:
              netcdf_products_report.csv updated once per run;
   report     one status line per site.
 
-Products: bulk (Sofar, Datawell, OMC), spectral (Sofar). Data before the first deployment date
-are excluded. Validation and the FTP push to AODN are not part of this step yet.
+Products: bulk (Sofar, Datawell, OMC), spectral (Sofar). Data before 18:00 site-local on the
+first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. Validation and the FTP push to AODN are not part of this step yet.
 
 Usage: python aodn-netcdf.py [-s Site ...] [--instruments sofar datawell omc]
                              [--products bulk spectral] [--from ISO] [--dry-run] [--no-email]
@@ -55,6 +55,7 @@ PRODUCTS = {"bulk": T.BULK, "spectral": T.SPECTRAL}
 REFRESH = timedelta(hours=48)
 FIRST_STREAM = {"sofar": ("waves", T.SOFAR_SOURCE), "datawell": ("0xF25", None), "omc": ("waves", None)}
 AODN_PREFIX_ENV = "AODN_AWS_S3_PREFIX"
+DEPLOY_START_HOUR = 18      # data from 18:00 site-local on the deployment-sheet date
 
 
 def aodn_storage(args) -> AusWavesStorage:
@@ -82,10 +83,16 @@ def first_raw_day(storage: AusWavesStorage, site: Site):
     return min(days) if days else None
 
 
+def deploy_start(site: Site, dep: M.Deployment) -> pd.Timestamp:
+    """First data time of a deployment: 18:00 site-local on the sheet's file-name date, in UTC."""
+    local = pd.Timestamp(dep.deploy_date) + pd.Timedelta(hours=DEPLOY_START_HOUR)
+    return local.tz_localize(site.timezone or "Australia/Perth").tz_convert("UTC")
+
+
 def plan_months(site: Site, product: str, deps: list[M.Deployment], raw_storage: AusWavesStorage,
                 report: pd.DataFrame, now: datetime, from_arg: str | None, log) -> tuple[pd.Timestamp, list]:
     """(earliest data time, months to build)."""
-    start = pd.Timestamp(deps[0].deploy_date, tz="UTC")
+    start = deploy_start(site, deps[0])
     rows = R.site_rows(report, site.name, product)
     if from_arg:
         frm, why = max(parse_utc(from_arg), start), "--from"
@@ -175,12 +182,15 @@ def main(run: logs.RunLog, args) -> None:
     now = datetime.now(timezone.utc)
     raw_storage = make_storage(args)
     out_storage = aodn_storage(args)
-    sites, skipped = [], []
+    sites, skipped, drifters = [], [], []
     for instrument in args.instruments:
         for s in load_sites(instrument, args.metadata_file, args.sites, log=run.run_logger("plan"), strict=False):
+            if s.is_drifter:        # drifter AODN standards not defined yet
+                drifters.append(s)
+                continue
             (sites if s.aodn_build else skipped).append(s)
     if args.sites:
-        unknown = sorted(set(args.sites) - {s.name for s in sites + skipped})
+        unknown = sorted(set(args.sites) - {s.name for s in sites + skipped + drifters})
         if unknown:
             raise ValueError(f"sites not found for {args.instruments}: {unknown}")
     run.header(sites=len(sites), not_for_aodn=len(skipped),
@@ -189,6 +199,8 @@ def main(run: logs.RunLog, args) -> None:
                raw=("local" if raw_storage.dry_run else f"S3 {paths.get_prefix()}"))
     if skipped:
         run.run_logger("plan").info(f"process_aodn = 0 (not built): {', '.join(s.name for s in skipped)}")
+    if drifters:
+        run.run_logger("plan").info(f"drifters (not built, standards pending): {', '.join(s.name for s in drifters)}")
     report = R.load(out_storage)
     new_rows: list[dict] = []
 
