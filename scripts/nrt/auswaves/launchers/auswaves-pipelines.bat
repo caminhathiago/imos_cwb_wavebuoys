@@ -6,7 +6,9 @@ REM   auswaves-pipelines.bat chain           hourly chain, in order:
 REM       sofar-raw, datawell-raw, omc-raw, qc, sofar-proc, datawell-proc, omc-proc,
 REM       buoys-csv-publish, alerts
 REM       (every step runs even if an earlier one failed; exit code = worst step)
-REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw or auswaves-sofar-raw
+REM   auswaves-pipelines.bat aodn            AODN chain (own scheduled task): aodn-netcdf
+REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw, auswaves-sofar-raw or
+REM                                          aodn-netcdf (scripts\nrt\aodn)
 REM
 REM Each step:
 REM   * console output -> <root>\log_files\launcher\<script>_last.log (overwritten; the
@@ -41,6 +43,7 @@ if defined AUSWAVES_REPO_DIR set "REPO_DIR=%AUSWAVES_REPO_DIR%"
 set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
 set "LAUNCHER_DIR=%SCRIPT_DIR%\launchers"
 set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts"
+set "CHAIN_AODN=aodn-netcdf"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "CHECK_FLAGS="
@@ -72,7 +75,11 @@ set "WORST=0"
 if /i "%~1"=="chain" (
     echo [%DATE% %TIME%] CHAIN START >> "%HISTORY%"
     for %%S in (%CHAIN%) do call :run %%S
-    call :log_chain_end
+    call :log_chain_end CHAIN
+) else if /i "%~1"=="aodn" (
+    echo [%DATE% %TIME%] AODN CHAIN START >> "%HISTORY%"
+    for %%S in (%CHAIN_AODN%) do call :run %%S
+    call :log_chain_end "AODN CHAIN"
 ) else (
     call :run %~1
 )
@@ -85,8 +92,13 @@ REM ---------------------------------------------------------------- one script
 set "NAME=%~1"
 if /i "%NAME:~0,9%"=="auswaves-" set "NAME=%NAME:~9%"
 set "SCRIPT=auswaves-%NAME%"
-if not exist "%SCRIPT_DIR%\%SCRIPT%.py" (
-    echo [ERROR] unknown script: %SCRIPT_DIR%\%SCRIPT%.py
+set "SCRIPT_PATH=%SCRIPT_DIR%\%SCRIPT%.py"
+if /i "%NAME:~0,5%"=="aodn-" (
+    set "SCRIPT=%NAME%"
+    set "SCRIPT_PATH=%REPO_DIR%\scripts\nrt\aodn\%NAME%.py"
+)
+if not exist "%SCRIPT_PATH%" (
+    echo [ERROR] unknown script: %SCRIPT_PATH%
     echo [%DATE% %TIME%] %SCRIPT% UNKNOWN SCRIPT >> "%HISTORY%"
     call :worst 2
     exit /b 2
@@ -98,7 +110,7 @@ echo [STARTED] %DATE% %TIME% %SCRIPT%
 
 set "STEP_ARGS="
 call set "STEP_ARGS=%%AUSWAVES_ARGS_%NAME%%%"
-"%PYTHON_EXEC%" "%SCRIPT_DIR%\%SCRIPT%.py" %AUSWAVES_EXTRA_ARGS% %STEP_ARGS% > "%CONSOLE_LOG%" 2>&1
+"%PYTHON_EXEC%" "%SCRIPT_PATH%" %AUSWAVES_EXTRA_ARGS% %STEP_ARGS% > "%CONSOLE_LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%LAUNCHER_DIR%\auswaves-launcher-check.ps1" -Script "%SCRIPT%" -RunId "%AUSWAVES_RUN_ID%" -ExitCode %RC% -ConsoleLog "%CONSOLE_LOG%" -RepoDir "%REPO_DIR%" -LocalRoot "%LOCAL_ROOT%" %CHECK_FLAGS% >> "%HISTORY%" 2>&1
@@ -114,5 +126,5 @@ if %~1 GTR %WORST% set "WORST=%~1"
 exit /b 0
 
 :log_chain_end
-echo [%DATE% %TIME%] CHAIN END exit=%WORST% >> "%HISTORY%"
+echo [%DATE% %TIME%] %~1 END exit=%WORST% >> "%HISTORY%"
 exit /b 0

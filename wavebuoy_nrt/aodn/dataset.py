@@ -115,7 +115,7 @@ def assign_attributes(ds: xr.Dataset, product: str, global_attrs: dict) -> xr.Da
             t = ds[name].dtype.type
             attrs["valid_min"], attrs["valid_max"] = t(attrs["valid_min"]), t(attrs["valid_max"])
         ds[name].attrs = attrs
-    t = pd.to_datetime(EPOCH + pd.to_timedelta(ds["TIME"].values, unit="D"))
+    t = pd.to_datetime(EPOCH + pd.to_timedelta(ds["TIME"].values, unit="D")).round("s")
     now = M.now_utc_str()
     ds.attrs = {**global_attrs,
                 "time_coverage_start": t.min().strftime("%Y-%m-%dT%H:%M:%SZ"),

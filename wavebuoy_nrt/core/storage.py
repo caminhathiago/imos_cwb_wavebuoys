@@ -60,9 +60,15 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
 class AusWavesStorage:
 
-    def __init__(self, s3: AusWavesS3 | None, local_root: Path | None = None):
+    def __init__(self, s3: AusWavesS3 | None, local_root: Path | None = None, prefix: str | None = None):
+        """``prefix``: S3 key prefix (default AUSWAVES_AWS_S3_PREFIX), e.g. 'aodn_dev/' for the
+        AODN products; ``local_root`` must then be the matching local folder."""
+        self.prefix = (prefix.strip().strip("/") + "/") if prefix else paths.get_prefix()
         self.s3 = s3
         self.local_root = local_root if local_root is not None else paths.get_local_root()
+
+    def _key(self, relpath: str) -> str:
+        return self.prefix + relpath.lstrip("/")
 
     @property
     def dry_run(self) -> bool:
@@ -72,7 +78,7 @@ class AusWavesStorage:
     def read_bytes(self, relpath: str) -> bytes | None:
         """Content of ``relpath`` from S3 (or local in dry-run); None if missing."""
         if self.s3 is not None:
-            return self.s3.get_bytes(paths.s3_key(relpath))
+            return self.s3.get_bytes(self._key(relpath))
         p = paths.local_path(relpath, self.local_root)
         return p.read_bytes() if p.exists() else None
 
@@ -80,9 +86,8 @@ class AusWavesStorage:
         """All file relpaths below ``dir_relpath`` (recursive), sorted."""
         dir_relpath = dir_relpath.rstrip("/") + "/"
         if self.s3 is not None:
-            prefix = paths.get_prefix()
-            keys = self.s3.list_keys(paths.s3_key(dir_relpath))
-            return [k[len(prefix):] for k in keys]
+            keys = self.s3.list_keys(self._key(dir_relpath))
+            return [k[len(self.prefix):] for k in keys]
         base = paths.local_path(dir_relpath, self.local_root)
         if not base.exists():
             return []
@@ -112,7 +117,7 @@ class AusWavesStorage:
 
         if self.s3 is not None:
             try:
-                self.s3.put_bytes(paths.s3_key(relpath), data, content_type=content_type)
+                self.s3.put_bytes(self._key(relpath), data, content_type=content_type)
                 result.s3_ok = True
             except Exception as e:  # keep going: the local copy must still be written
                 result.s3_ok = False

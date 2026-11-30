@@ -177,8 +177,12 @@ def main(run: logs.RunLog, args) -> None:
     out_storage = aodn_storage(args)
     sites, skipped = [], []
     for instrument in args.instruments:
-        for s in load_sites(instrument, args.metadata_file, args.sites, log=run.run_logger("plan")):
+        for s in load_sites(instrument, args.metadata_file, args.sites, log=run.run_logger("plan"), strict=False):
             (sites if s.aodn_build else skipped).append(s)
+    if args.sites:
+        unknown = sorted(set(args.sites) - {s.name for s in sites + skipped})
+        if unknown:
+            raise ValueError(f"sites not found for {args.instruments}: {unknown}")
     run.header(sites=len(sites), not_for_aodn=len(skipped),
                output=("local only (dry run) " if out_storage.dry_run else f"S3 {out_storage.s3.bucket}/{out_storage.prefix} + local ")
                + str(out_storage.local_root),

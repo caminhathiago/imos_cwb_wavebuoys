@@ -8,6 +8,8 @@
   Tasks (Task Scheduler Library > auswaves, i.e. folder \auswaves\):
     "AusWaves chain"     hourly at hh:10 -> auswaves-pipelines.bat chain
                          no new instance while one is running; stopped after 50 min
+    "AODN chain"         hourly at hh:45 -> auswaves-pipelines.bat aodn (netCDF products)
+                         no new instance while one is running; stopped after 40 min
     "AusWaves watchdog"  every 30 min (hh:25, hh:55) -> auswaves-watchdog.ps1
                          stopped after 5 min
 
@@ -57,6 +59,13 @@ $chainSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 50) -StartWhenAvailable -DontStopOnIdleEnd `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
+# ---------------------------------------------------------------- AODN chain
+$aodnAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$bat`" aodn`"" -WorkingDirectory $RepoDir
+$aodnTrigger = New-RepeatingTrigger -At $today.AddMinutes(45) -Every (New-TimeSpan -Hours 1)
+$aodnSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 40) -StartWhenAvailable -DontStopOnIdleEnd `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
+
 # ---------------------------------------------------------------- watchdog
 $wdAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$watchdog`" -RepoDir `"$RepoDir`"" -WorkingDirectory $RepoDir
@@ -67,15 +76,19 @@ $wdSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
 
 Write-Output ("Account: $User" + $(if ($LoggedOnOnly) { '  (only while logged on, no password stored)' } else { '' }))
 Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:10, 50 min limit, no overlap)"
+Write-Output "AODN:     cmd.exe /c `"$bat`" aodn   (hourly at hh:45, 40 min limit, no overlap)"
 Write-Output "Watchdog: $watchdog   (every 30 min at hh:25/hh:55, 5 min limit)"
 
-if ($PSCmdlet.ShouldProcess("$TaskFolder (2 tasks)", 'Register scheduled tasks')) {
+if ($PSCmdlet.ShouldProcess("$TaskFolder (3 tasks)", 'Register scheduled tasks')) {
+    $aodnDesc = 'AODN hourly chain: netCDF products (bulk + spectra) from raw_data + qc'
     $chainDesc = 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts'
     $wdDesc = 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale'
     if ($LoggedOnOnly) {
         $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
             -Trigger $chainTrigger -Settings $chainSettings -Principal $principal -Description $chainDesc -Force | Out-Null
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AODN chain' -Action $aodnAction `
+            -Trigger $aodnTrigger -Settings $aodnSettings -Principal $principal -Description $aodnDesc -Force | Out-Null
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
             -Trigger $wdTrigger -Settings $wdSettings -Principal $principal -Description $wdDesc -Force | Out-Null
     } else {
@@ -84,6 +97,9 @@ if ($PSCmdlet.ShouldProcess("$TaskFolder (2 tasks)", 'Register scheduled tasks')
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
             -Trigger $chainTrigger -Settings $chainSettings -User $cred.UserName -Password $password -RunLevel Limited `
             -Description $chainDesc -Force | Out-Null
+        Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AODN chain' -Action $aodnAction `
+            -Trigger $aodnTrigger -Settings $aodnSettings -User $cred.UserName -Password $password -RunLevel Limited `
+            -Description $aodnDesc -Force | Out-Null
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves watchdog' -Action $wdAction `
             -Trigger $wdTrigger -Settings $wdSettings -User $cred.UserName -Password $password -RunLevel Limited `
             -Description $wdDesc -Force | Out-Null
