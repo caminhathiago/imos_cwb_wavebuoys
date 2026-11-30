@@ -184,7 +184,7 @@ def _water_depth(dep: Deployment):
     if isinstance(v, str):
         m = re.search(r"(\d+(\.\d+)?)", v)
         v = m.group(1) if m else None
-    return np.int8(float(v)) if v is not None else None
+    return np.float32(float(v)) if v is not None else None      # as production (e.g. 28.5 m)
 
 
 def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m: float | None) -> dict:
@@ -245,12 +245,14 @@ def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m:
         a["spectral_analysis_technique_reference"] = (
             "Kuik, A. J., van Vledder, G. P., & Holthuijsen, L. H. (1988). A Method for the Routine Analysis of "
             "Pitch-and-Roll Buoy Wave Data, Journal of Physical Oceanography, 18(7), 1020-1034.")
-    # missing sheet values -> template fallback (as production), else dropped
+    # missing sheet values -> template fallback (as production), else dropped; a template
+    # placeholder such as "{hull_serial_number}" is never written: NaN instead (as production)
     template = attrs_template(product).get("general_attributes", {})
     for k, v in list(a.items()):
         if v is None:
             if k in template:
-                a[k] = template[k]
+                t = template[k]
+                a[k] = np.nan if isinstance(t, str) and re.fullmatch(r"\{\w+\}", t) else t
             else:
                 logger.debug("attribute %s missing for %s; omitted", k, site.name)
                 del a[k]

@@ -43,7 +43,7 @@ DTYPES = {   # in memory (production ncProcessor.DTYPES_*)
     "ENERGY": np.float32,
 }
 ENCODING = {   # on disk (production ncWriter.ENCODING_ENFORCEMENT_*)
-    "bulk": {"TIME": {"_FillValue": None}, "TIME_TEMP": {"_FillValue": None},
+    "bulk": {"TIME": {"_FillValue": np.nan}, "TIME_TEMP": {"_FillValue": np.nan},
              **{v: {"dtype": np.float64} for v in ("WSSH", "WMXH", "WPPE", "WPFM", "WPDI", "WPDS", "SSWMD", "WMDS",
                                                      "TEMP", "LATITUDE", "LONGITUDE")},
              "WAVE_quality_control": {"dtype": np.int8}, "TEMP_quality_control": {"dtype": np.int8},
@@ -54,6 +54,7 @@ ENCODING = {   # on disk (production ncWriter.ENCODING_ENFORCEMENT_*)
                  "timeSeries": {"dtype": np.int16}, "WATCH_CIRCLE_flag": {"dtype": np.int8}},
 }
 VOLATILE_ATTRS = ("date_created", "history")
+TIME_VALID_RANGE = (0.0, 90000.0)     # days since 1950 (as production)
 EPOCH = pd.Timestamp("1950-01-01T00:00:00Z")
 
 
@@ -111,8 +112,11 @@ def assign_attributes(ds: xr.Dataset, product: str, global_attrs: dict) -> xr.Da
         attrs = dict(template[name])
         if "flag_values" in attrs:
             attrs["flag_values"] = np.int8(attrs["flag_values"])
-        if "valid_min" in attrs and name not in ("TIME", "TIME_TEMP", "timeSeries", "FREQUENCY"):
-            t = ds[name].dtype.type
+        if name in ("TIME", "TIME_TEMP"):
+            attrs["valid_min"], attrs["valid_max"] = map(np.float64, TIME_VALID_RANGE)
+        elif "valid_min" in attrs and name != "timeSeries":
+            # valid range in the on-disk type (else netCDF readers ignore it), as production
+            t = np.dtype(ENCODING[product].get(name, {}).get("dtype", ds[name].dtype)).type
             attrs["valid_min"], attrs["valid_max"] = t(attrs["valid_min"]), t(attrs["valid_max"])
         ds[name].attrs = attrs
     t = pd.to_datetime(EPOCH + pd.to_timedelta(ds["TIME"].values, unit="D")).round("s")
@@ -137,8 +141,9 @@ def fingerprint(ds: xr.Dataset) -> str:
         h.update(name.encode())
         h.update(str(v.dtype).encode())
         h.update(np.ascontiguousarray(v.values).tobytes())
-        h.update(repr(sorted((k, str(a)) for k, a in v.attrs.items())).encode())
-    h.update(repr(sorted((k, str(a)) for k, a in ds.attrs.items() if k not in VOLATILE_ATTRS)).encode())
+        h.update(repr(sorted((k, type(a).__name__, str(a)) for k, a in v.attrs.items())).encode())
+    h.update(repr(sorted((k, type(a).__name__, str(a)) for k, a in ds.attrs.items()
+                         if k not in VOLATILE_ATTRS)).encode())   # type too: 50.0 float32 != float64
     return h.hexdigest()[:16]
 
 
