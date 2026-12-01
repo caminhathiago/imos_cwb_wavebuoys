@@ -142,6 +142,9 @@ def build_month(raw_storage, out_storage, site: Site, product: str, month: pd.Pe
     if dep is None:
         return None
     tables = PRODUCTS[product][site.type](raw_storage, site, month_days(month, now), start)      # EXTRACT
+    dropped = T.drop_without_position(tables)
+    if dropped:
+        log.info(f"{product} {month}: {dropped} record(s) without a position (lat/lon) not written")
     if tables.waves.empty:
         return None
     ds = D.bulk_dataset(tables.waves, tables.temp) if product == "bulk" else D.spectral_dataset(tables.waves)

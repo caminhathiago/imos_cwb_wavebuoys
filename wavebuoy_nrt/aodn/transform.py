@@ -11,6 +11,8 @@ AODN pipeline); Datawell 0xF82; OMC none. Position: Sofar per wave record; Dataw
 nearest fix (<= 30 min; its position_qc is in the waves qc file); OMC DeployLat/DeployLon
 (no position test).
 
+Records without a position (lat/lon) are not written (drop_without_position).
+
 Flags come from the qc/ files of the same records (waves_qc -> WAVE_quality_control,
 surface_temp_qc -> TEMP_quality_control, position_qc -> WATCH_CIRCLE_flag); a record without
 a QC row gets 2 (not evaluated), counted for the run report.
@@ -144,6 +146,17 @@ def omc_bulk(storage: AusWavesStorage, site: Site, days: list, start: pd.Timesta
 
 
 BULK = {"sofar": sofar_bulk, "datawell": datawell_bulk, "omc": omc_bulk}
+
+
+def drop_without_position(tables: Tables) -> int:
+    """Records without lat / lon are not written (LATITUDE / LONGITUDE are required; e.g. a
+    Datawell wave record with no 0xF80 fix within 30 min). Returns the number dropped."""
+    w = tables.waves
+    if w.empty or "lat" not in w:
+        return 0
+    ok = pd.to_numeric(w["lat"], errors="coerce").notna() & pd.to_numeric(w["lon"], errors="coerce").notna()
+    tables.waves = w[ok].reset_index(drop=True)
+    return int((~ok).sum())
 
 
 # =============================================================================
