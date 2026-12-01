@@ -10,7 +10,8 @@ TRANSFORM (``build_bulk``); everything else is the same for all instruments:
   finalise_flags          new rows without a QC flag -> 2 (9 if the value is missing) + warning
   load_daily_csvs         add new rows and refresh the QF_* fields of the last 48 h --
                           S3 first, then local
-  state_update / save_state_updates   buoys_csv_state for the publisher
+  state_candidate / save_state_updates   buoys_csv_state for the publisher (every run offers
+                          each site's newest row; the state only moves forward)
   report / report_no_new_data         per-site status line
 """
 
@@ -191,22 +192,44 @@ def load_daily_csvs(storage: AusWavesStorage, site: Site, rows: pd.DataFrame, ar
     return outcome
 
 
+def _position(value) -> float | None:
+    v = pd.to_numeric(value, errors="coerce")
+    return None if pd.isna(v) or v == writer.FILL_VALUE else float(v)
+
+
 def state_update(site: Site, rows: pd.DataFrame) -> dict:
     """Newest row -> buoys_csv_state record (last_updated + position)."""
     newest = rows.sort_values("time").iloc[-1]
     return {"site": site.name, "last_updated": int(newest["time"].timestamp()),
-            "latitude": newest.get("lat"), "longitude": newest.get("lon")}
+            "latitude": _position(newest.get("lat")), "longitude": _position(newest.get("lon"))}
 
 
-def save_state_updates(run: logs.RunLog, updates: dict[tuple[str, str], list[dict]], instrument: str,
-                       root: Path) -> None:
+def state_candidate(site: Site, new: pd.DataFrame, outcome: LoadOutcome, archive: ArchiveDays) -> dict | None:
+    """The site's newest row for buoys_csv_state, offered on every run: the new rows if they
+    were written, else the newest row already archived. The state only moves forward, so this
+    catches up after a run that wrote its rows but was stopped before saving the state."""
+    if outcome.written and not new.empty:
+        return state_update(site, new)
+    frames = [df for _, df in archive.values() if not df.empty]
+    return state_update(site, pd.concat(frames, ignore_index=True)) if frames else None
+
+
+def save_state_updates(run: logs.RunLog, storage: AusWavesStorage, updates: dict[tuple[str, str], list[dict]],
+                       instrument: str) -> None:
+    """buoys_csv_state per region: S3 first, then local; written only when a site moved forward."""
+    log = run.run_logger("state")
     for (region, website_filename), site_updates in updates.items():
         try:
-            path = update_state(region, website_filename, instrument, site_updates, root)
-            run.run_logger("state").info(f"buoys state updated: {path} ({len(site_updates)} site(s))")
+            relpath, changed, result = update_state(storage, region, website_filename, instrument, site_updates, log)
+            if result is None:
+                log.debug(f"buoys state unchanged: {relpath}")
+                continue
+            log.info(f"buoys state updated: {relpath} ({changed} of {len(site_updates)} site(s) moved forward)")
+            for err in result.errors:
+                log.warning(f"buoys state {relpath}: {err}",
+                            extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
         except Exception as e:
-            run.run_logger("state").error(f"could not update buoys state for {region}: {type(e).__name__}: {e}",
-                                          exc_info=True)
+            log.error(f"could not update buoys state for {region}: {type(e).__name__}: {e}", exc_info=True)
 
 
 # =============================================================================

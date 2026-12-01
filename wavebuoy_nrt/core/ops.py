@@ -31,9 +31,18 @@ from wavebuoy_nrt.core.logs import Issue, RunLog, format_local, now_local
 from wavebuoy_nrt.core.mail import send_email
 from wavebuoy_nrt.core.metadata import _split_emails
 from wavebuoy_nrt.core.mute import MuteState
-from wavebuoy_nrt.core.storage import atomic_write_bytes
+from wavebuoy_nrt.core.storage import AusWavesStorage, atomic_write_bytes
 
 load_dotenv()
+
+
+def _state_storage(local_root: Path | None) -> AusWavesStorage:
+    """Storage for the ops mute state: S3 + local backup; local only if S3 is unavailable."""
+    try:
+        from wavebuoy_nrt.aws.s3 import AusWavesS3
+        return AusWavesStorage(s3=AusWavesS3(), local_root=local_root)
+    except Exception:
+        return AusWavesStorage(s3=None, local_root=local_root)
 
 
 def ops_recipients() -> list[str]:
@@ -50,7 +59,7 @@ def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, s
     if not issues:
         return "no issues to report"
 
-    state = MuteState(paths.ops_state_path(run.script, local_root))
+    state = MuteState(_state_storage(local_root), paths.ops_state_relpath(run.script))
     now = now_local()
     by_key: dict[str, list[Issue]] = {}
     for i in issues:
@@ -89,9 +98,10 @@ def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, s
         return "AUSWAVES_OPS_EMAILS is not set -> no email"
     send_email(recipients, subject, "\n".join(lines), attachments=[run.summary_path])
     newly_muted = [k for k in to_send if state.record_sent(k, now)]
-    state.save()
+    saved = state.save()
     return f"emailed {len(to_send)} issue(s) to {', '.join(recipients)}" + (
-        f"; muted now: {len(newly_muted)}" if newly_muted else "")
+        f"; muted now: {len(newly_muted)}" if newly_muted else "") + (
+        "" if saved.ok else f"; mute state not fully saved: {'; '.join(saved.errors)}")
 
 
 def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None,

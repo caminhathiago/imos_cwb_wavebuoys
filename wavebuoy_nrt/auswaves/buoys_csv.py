@@ -1,7 +1,9 @@
 """The regional website buoy list, buoys_<region>.csv (e.g. wawaves/buoys_wa.csv).
 
-1. State files (local, single writer each): every proc script records, per site, the
-   newest row it wrote -> <root>/<region>/buoys_csv_state/buoys_<short>_<instrument>.csv
+1. State files (single writer each; S3 first + local backup, like the data): every proc
+   script records, per site, the newest archived row -> <region>/buoys_csv_state/
+   buoys_<short>_<instrument>.csv. A row only moves forward in time; an unreadable file is
+   logged and rebuilt from the next proc run (every run re-offers each site's newest row).
 2. The publisher (auswaves-buoys-csv-publish.py) merges all state files of a region into
    buoys_<region>.csv -- the only writer of that file.
 
@@ -21,30 +23,57 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import PurePosixPath
 
 import pandas as pd
 
+import logging
+
 from wavebuoy_nrt.core import paths
 from wavebuoy_nrt.core.logs import format_local, now_local
-from wavebuoy_nrt.core.storage import atomic_write_bytes
+from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
+
+logger = logging.getLogger(__name__)
 
 STATE_COLUMNS = ["site", "last_updated", "latitude", "longitude", "written_at"]
 LINE_BREAK_CHARS = chr(13) + chr(10)  # CR, LF
 
 
-def update_state(region: str, website_filename: str, instrument: str, updates: list[dict],
-                 local_root: Path | None = None) -> Path:
-    """Upsert rows {site, last_updated (posix s), latitude, longitude} into the state file."""
-    path = paths.buoys_state_path(region, website_filename, instrument, local_root)
-    if path.exists():
-        state = pd.read_csv(path, dtype=str, keep_default_na=False)
-    else:
-        state = pd.DataFrame(columns=STATE_COLUMNS)
+def _read_state(storage: AusWavesStorage, relpath: str, log) -> tuple[pd.DataFrame, str]:
+    """State rows (empty if missing or unreadable -> warning) and where they came from."""
+    content, source = storage.read_state_bytes(relpath)
+    if content is None:
+        return pd.DataFrame(columns=STATE_COLUMNS), source
+    try:
+        state = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False)
+        missing = [c for c in ("site", "last_updated") if c not in state]
+        if missing:
+            raise ValueError(f"columns missing: {missing}")
+        int_ok = pd.to_numeric(state["last_updated"], errors="coerce").notna()
+        return state[int_ok].reindex(columns=STATE_COLUMNS, fill_value=""), source
+    except Exception as e:
+        (log or logger).warning(f"buoys state {relpath} ({source}) unreadable, rebuilt from this run's "
+                                f"sites: {type(e).__name__}: {e}", extra={"error_type": "StateUnreadable"})
+        return pd.DataFrame(columns=STATE_COLUMNS), "unreadable"
+
+
+def update_state(storage: AusWavesStorage, region: str, website_filename: str, instrument: str,
+                 updates: list[dict], log=None) -> tuple[str, int, WriteResult | None]:
+    """Upsert rows {site, last_updated (posix s), latitude, longitude}: a site's row is
+    replaced only by a newer last_updated. Written (S3 first, then local) only if a row
+    changed, the file was unreadable, or it is not on S3 yet. Returns (relpath, rows
+    changed, write result or None)."""
+    relpath = paths.buoys_state_relpath(region, website_filename, instrument)
+    state, source = _read_state(storage, relpath, log)
 
     written_at = format_local(now_local())
     rows = {r["site"]: r for r in state.to_dict("records")}
+    changed = 0
     for u in updates:
+        old = rows.get(u["site"])
+        if old is not None and int(old["last_updated"]) >= int(u["last_updated"]):
+            continue
+        changed += 1
         rows[u["site"]] = {
             "site": u["site"],
             "last_updated": str(int(u["last_updated"])),
@@ -52,23 +81,37 @@ def update_state(region: str, website_filename: str, instrument: str, updates: l
             "longitude": "" if pd.isna(u.get("longitude")) else f"{float(u['longitude']):.6f}",
             "written_at": written_at,
         }
+    must_write = changed or source == "unreadable" or (source == "local" and not storage.dry_run)
+    if not rows or not must_write:
+        return relpath, 0, None
     out = pd.DataFrame(sorted(rows.values(), key=lambda r: r["site"]), columns=STATE_COLUMNS)
     buf = io.StringIO()
     out.to_csv(buf, index=False, lineterminator="\n")
-    atomic_write_bytes(path, buf.getvalue().encode("utf-8"))
-    return path
+    return relpath, changed, storage.write_bytes(relpath, buf.getvalue().encode("utf-8"))
 
 
-def read_states(region: str, local_root: Path | None = None) -> dict[str, list[dict]]:
+def state_relpaths(storage: AusWavesStorage, region: str) -> list[str]:
+    """State files of a region: on S3 (or local in dry-run) plus any only in the local backup."""
+    d = paths.buoys_state_dir_relpath(region)
+    found = set(storage.list_relpaths(d))
+    local_dir = paths.local_path(d, storage.local_root)
+    if local_dir.exists():
+        found |= {f"{d}{p.name}" for p in local_dir.glob("buoys_*_*.csv")}
+    return sorted(rp for rp in found if PurePosixPath(rp).name.startswith("buoys_") and rp.endswith(".csv"))
+
+
+def read_states(storage: AusWavesStorage, region: str, log=None) -> dict[str, list[dict]]:
     """All state files of a region -> {website_filename: [state rows]} (one row per site;
-    if a site appears in several instrument files, the newest last_updated wins)."""
-    state_dir = paths.buoys_state_dir(region, local_root)
+    if a site appears in several instrument files, the newest last_updated wins). An
+    unreadable file is skipped with a warning (its sites keep their current values)."""
     out: dict[str, dict[str, dict]] = {}
-    for path in sorted(state_dir.glob("buoys_*_*.csv")):
-        website_filename = path.stem.rsplit("_", 1)[0] + ".csv"   # buoys_wa_sofar -> buoys_wa.csv
+    for relpath in state_relpaths(storage, region):
+        stem = PurePosixPath(relpath).stem
+        website_filename = stem.rsplit("_", 1)[0] + ".csv"   # buoys_wa_sofar -> buoys_wa.csv
         rows = out.setdefault(website_filename, {})
-        for r in pd.read_csv(path, dtype=str, keep_default_na=False).to_dict("records"):
-            r["instrument"] = path.stem.rsplit("_", 1)[1]
+        state, _ = _read_state(storage, relpath, log)
+        for r in state.to_dict("records"):
+            r["instrument"] = stem.rsplit("_", 1)[1]
             old = rows.get(r["site"])
             if old is None or int(r["last_updated"]) > int(old["last_updated"]):
                 rows[r["site"]] = r

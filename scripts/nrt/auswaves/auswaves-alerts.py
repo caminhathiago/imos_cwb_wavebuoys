@@ -169,8 +169,10 @@ def main(run: logs.RunLog, args) -> None:
         log.debug(f"status from {status.source}: {status}")
         mute_state = None
         if site.type == "sofar":
-            mute_state = mute_states.setdefault(
-                site.region, MuteState(paths.alerts_state_path(site.region, site.type, root)))
+            if site.region not in mute_states:
+                mute_states[site.region] = MuteState(storage, paths.alerts_state_relpath(site.region, site.type),
+                                                     log=run.run_logger("alerts"))
+            mute_state = mute_states[site.region]
         alerts = check_alerts(site, status, upstream, mute_state, now, send=not args.no_email,
                               log=ctx.at("alerts"))
         report(run, site, status, alerts, upstream, now)
@@ -182,7 +184,11 @@ def main(run: logs.RunLog, args) -> None:
 def save_mute_states(run: logs.RunLog, mute_states: dict[str, MuteState]) -> None:
     for region, state in mute_states.items():
         try:
-            state.save()
+            result = state.save()
+            for err in result.errors:
+                run.run_logger("alerts").warning(f"alert state for {region}: {err}",
+                                                 extra={"error_type": "S3PutFailed" if err.startswith("S3")
+                                                        else "LocalWriteFailed"})
         except Exception as e:
             run.run_logger("alerts").error(f"could not save alert state for {region}: {type(e).__name__}: {e}",
                                            exc_info=True)

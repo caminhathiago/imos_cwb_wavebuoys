@@ -17,7 +17,8 @@ Per site, in order:
   EXTRACT    each file from the AODN prefix (S3);
   TRANSFORM  integrity check: the bytes open as netCDF and hold a TIME variable;
   LOAD       FTPS upload, then the server's file size must equal the local size ->
-             delivered_utc / delivered_fingerprint set in the report (saved once per run);
+             delivered_utc / delivered_fingerprint set in the report, saved after every
+             file (a run stopped part-way does not push the delivered files again);
              a file that fails is a warning (ops email) and stays pending;
   report     one status line per site.
 
@@ -110,6 +111,18 @@ def push(session: F.AodnFtp | None, name: str, data: bytes) -> None:
         raise IOError(f"size on server {size} B != {len(data)} B")
 
 
+def record_delivery(storage: AusWavesStorage, report: pd.DataFrame, file: str, fingerprint: str, log) -> None:
+    """Mark one file delivered and save the report at once (S3 first, then local), so a run
+    stopped part-way never pushes the already delivered files again."""
+    hit = report["file"] == file
+    report.loc[hit, "delivered_utc"] = M.now_utc_str()
+    report.loc[hit, "delivered_fingerprint"] = fingerprint
+    result = R.save(storage, report)
+    if not result.ok:
+        log.warning(f"delivery of {file} not recorded ({'; '.join(result.errors)}): it may be pushed again "
+                    "next run", extra={"error_type": "ReportWriteFailed"})
+
+
 # =============================================================================
 # main
 # =============================================================================
@@ -162,6 +175,7 @@ def main(run: logs.RunLog, args) -> None:
                     ctx.at("push")
                     push(session, row["file"], data)
                     delivered[row["file"]] = row["fingerprint"]
+                    record_delivery(storage, report, row["file"], row["fingerprint"], ctx.at("report"))
                 out.sent.append(row["file"])
             except Exception as e:
                 out.failed.append(row["file"])
@@ -178,16 +192,7 @@ def main(run: logs.RunLog, args) -> None:
         if session is not None:
             session.close()
     if delivered:
-        now = M.now_utc_str()
-        hit = report["file"].isin(list(delivered))
-        report.loc[hit, "delivered_utc"] = now
-        report.loc[hit, "delivered_fingerprint"] = report.loc[hit, "file"].map(delivered)
-        result = R.save(storage, report)
-        run.run_logger("report").info(f"{R.REPORT}: {len(delivered)} delivery(ies) recorded"
-                                      + ("" if result.ok else f" | {'; '.join(result.errors)}"))
-        if not result.ok:
-            run.run_logger("report").warning("delivery record not saved: the files will be pushed again next run",
-                                             extra={"error_type": "ReportWriteFailed"})
+        run.run_logger("report").info(f"{R.REPORT}: {len(delivered)} delivery(ies) recorded")
 
 
 if __name__ == "__main__":

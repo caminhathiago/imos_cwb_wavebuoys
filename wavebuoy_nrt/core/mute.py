@@ -7,19 +7,24 @@ Rules (agreed):
   * a muted key stays muted for the full 7 days even if the condition clears;
   * an episode older than 7 days (last email > 7 days ago) starts counting from 0 again.
 
-One CSV per writer (local only), written atomically.
+One CSV per writer, stored like the data: S3 first, then the local backup (read from S3,
+else the local copy) -- shared by any machine that runs the pipelines. An unreadable file
+(e.g. emptied by a crash) is logged and replaced by an empty state: at worst a few extra
+emails, never a lost one.
 """
 
 from __future__ import annotations
 
 import io
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves.storage import atomic_write_bytes
+from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
+
+logger = logging.getLogger(__name__)
 
 MAX_SENDS = 3
 MUTE_PERIOD = timedelta(days=7)
@@ -39,15 +44,25 @@ def _parse(value: str) -> datetime | None:
 
 class MuteState:
 
-    def __init__(self, path: Path, max_sends: int = MAX_SENDS, mute_period: timedelta = MUTE_PERIOD):
-        self.path = Path(path)
+    def __init__(self, storage: AusWavesStorage, relpath: str, max_sends: int = MAX_SENDS,
+                 mute_period: timedelta = MUTE_PERIOD, log: logging.Logger | None = None):
+        self.storage = storage
+        self.relpath = relpath
         self.max_sends = max_sends
         self.mute_period = mute_period
         self._entries: dict[str, _Entry] = {}
-        if self.path.exists():
-            df = pd.read_csv(self.path, dtype=str, keep_default_na=False)
+        content, source = storage.read_state_bytes(relpath)
+        if content is None:
+            return
+        try:
+            df = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False)
             for r in df.to_dict("records"):
                 self._entries[r["key"]] = _Entry(int(r["sends"] or 0), _parse(r["last_sent"]), _parse(r["muted_until"]))
+        except Exception as e:
+            self._entries = {}
+            (log or logger).warning(f"mute state {relpath} ({source}) unreadable, starting empty "
+                                    f"(it is rewritten on the next email): {type(e).__name__}: {e}",
+                                    extra={"error_type": "StateUnreadable"})
 
     def is_muted(self, key: str, now: datetime) -> bool:
         e = self._entries.get(key)
@@ -69,7 +84,8 @@ class MuteState:
             return True
         return False
 
-    def save(self) -> None:
+    def save(self) -> WriteResult:
+        """S3 first, then local (errors in the returned WriteResult)."""
         rows = [{
             "key": k,
             "sends": e.sends,
@@ -78,4 +94,4 @@ class MuteState:
         } for k, e in sorted(self._entries.items())]
         buf = io.StringIO()
         pd.DataFrame(rows, columns=COLUMNS).to_csv(buf, index=False, lineterminator="\n")
-        atomic_write_bytes(self.path, buf.getvalue().encode("utf-8"))
+        return self.storage.write_bytes(self.relpath, buf.getvalue().encode("utf-8"))

@@ -105,15 +105,16 @@ def main(run: logs.RunLog, args) -> None:
         outcome = proc.load_daily_csvs(storage, site, rows, inputs.archive, window, ctx.at("load")) \
             if not rows.empty else proc.LoadOutcome()
         new = rows[rows["time"] > window.after] if not rows.empty else rows
+        candidate = proc.state_candidate(site, new, outcome, inputs.archive)
+        if candidate:     # every run: catches up a state that a stopped run did not save
+            state_updates[(site.region, site.website_filename)].append(candidate)
         if new.empty and not outcome.flags_updated:
             proc.report_no_new_data(run, site, window)
             return
-        if outcome.written and not new.empty:
-            state_updates[(site.region, site.website_filename)].append(proc.state_update(site, new))
         proc.report(run, site, storage, new, {}, outcome)
 
     for_each_site(run, sites, process)
-    proc.save_state_updates(run, state_updates, INSTRUMENT, root)
+    proc.save_state_updates(run, storage, state_updates, INSTRUMENT)
 
 
 if __name__ == "__main__":

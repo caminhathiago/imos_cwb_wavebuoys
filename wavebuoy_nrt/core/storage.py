@@ -1,7 +1,8 @@
 """Dual-outlet storage: S3 (primary) + local backup, both addressed by the same relpath.
 
 Policy (agreed):
-  * reads come from S3 (the authoritative copy used for continuity);
+  * reads come from S3 (the authoritative copy used for continuity) -- data and pipeline
+    state alike (mute counters, buoys_csv_state), so another machine can take over;
   * every write goes to S3 first, then to the local copy -- the local write is
     attempted even if the S3 write failed, so data is never only in memory;
   * the outcome of both writes is returned so callers can log/alert on it.
@@ -40,15 +41,18 @@ class WriteResult:
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write to a temp file in the same folder, then rename over the target.
+    """Write to a temp file in the same folder, flush it to disk, then rename over the target.
 
-    Readers never see a half-written file.
+    Readers never see a half-written file; the flush (fsync) before the rename means a
+    power cut cannot leave an empty file under the real name.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -81,6 +85,18 @@ class AusWavesStorage:
             return self.s3.get_bytes(self._key(relpath))
         p = paths.local_path(relpath, self.local_root)
         return p.read_bytes() if p.exists() else None
+
+    def read_state_bytes(self, relpath: str) -> tuple[bytes | None, str]:
+        """State file (mute counters, buoys_csv_state): the S3 copy, else the local copy
+        (written before the state moved to S3, or an S3 write that failed). Returns
+        (content or None, 'S3' | 'local' | 'none')."""
+        content = self.read_bytes(relpath)
+        if content is not None:
+            return content, "local" if self.s3 is None else "S3"
+        p = paths.local_path(relpath, self.local_root)
+        if self.s3 is not None and p.exists():
+            return p.read_bytes(), "local"
+        return None, "none"
 
     def list_relpaths(self, dir_relpath: str) -> list[str]:
         """All file relpaths below ``dir_relpath`` (recursive), sorted."""

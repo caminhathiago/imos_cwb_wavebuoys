@@ -1,12 +1,13 @@
 """AusWaves -- publish the regional website buoy lists, buoys_<region>.csv.
 
-The proc scripts only write local state files (<root>/<region>/buoys_csv_state/
-buoys_<short>_<instrument>.csv); this script is the single writer of buoys_<region>.csv.
+The proc scripts only write state files (<region>/buoys_csv_state/buoys_<short>_<instrument>.csv,
+S3 first + local backup); this script is the single writer of buoys_<region>.csv.
 
 Per region with state files, in order:
   EXTRACT    current buoys_<region>.csv: S3 <prefix><region>/<file>; else the local
              backup <root>/<region>/<file>; else (first run) --seed-dir/<region>/<file>;
-             plus the state files and, for rows with an empty first_updated, the first
+             plus the state files (S3, else the local backup; an unreadable one is
+             skipped with a warning) and, for rows with an empty first_updated, the first
              text_archive day of the site;
   TRANSFORM  update last_updated / first_updated / drifting positions by column label
              (see buoys_csv.py); every other byte is kept;
@@ -28,6 +29,7 @@ from wavebuoy_nrt.auswaves.buoys_csv import BuoysCsvUpdate, apply_states, read_s
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage
 from wavebuoy_nrt.core.ops import run_script
+from wavebuoy_nrt.core.regions import REGIONS
 from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
 
 
@@ -61,15 +63,15 @@ SCRIPT = "auswaves-buoys-csv-publish"
 # plan
 # =============================================================================
 
-def find_targets(root: Path, regions: list[str] | None) -> list[Target]:
+def find_targets(storage: AusWavesStorage, only: list[str] | None, log) -> list[Target]:
     """Every (region, buoys file) that has at least one state file."""
-    region_dirs = sorted(p.parent.parent for p in root.glob(f"*/{paths.BUOYS_CSV_STATE}/buoys_*_*.csv"))
     targets = []
-    for region in dict.fromkeys(d.name for d in region_dirs):
-        if regions and region not in regions:
+    for region in (r.folder for r in REGIONS.values()):
+        if only and region not in only:
             continue
-        for website_filename, states in read_states(region, root).items():
-            targets.append(Target(region, website_filename, states))
+        for website_filename, states in read_states(storage, region, log).items():
+            if states:
+                targets.append(Target(region, website_filename, states))
     return targets
 
 
@@ -138,7 +140,7 @@ def main(run: logs.RunLog, args) -> None:
     root = local_root(args)
     storage = make_storage(args)
     seed_dir = Path(args.seed_dir) if args.seed_dir else None
-    targets = find_targets(root, args.regions)
+    targets = find_targets(storage, args.regions, run.run_logger("plan"))
     run.header(
         files=len(targets),
         storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",

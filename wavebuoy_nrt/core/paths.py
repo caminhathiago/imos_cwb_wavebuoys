@@ -184,24 +184,42 @@ def local_path(relpath: str, local_root: Path | None = None) -> Path:
 # local-only paths (state, alerts, logs)
 # ---------------------------------------------------------------------------
 
+# State files (S3 first + local backup, read via storage.read_state_bytes):
+
+def buoys_state_relpath(region: str, website_filename: str, instrument: str) -> str:
+    """<region>/buoys_csv_state/buoys_wa_sofar.csv"""
+    return f"{buoys_state_dir_relpath(region)}{region_short(website_filename)}_{instrument}.csv"
+
+
+def buoys_state_dir_relpath(region: str) -> str:
+    return f"{region}/{BUOYS_CSV_STATE}/"
+
+
+def alerts_state_relpath(region: str, instrument: str) -> str:
+    """<region>/alerts_state/alerts_<region>_<instrument>.csv"""
+    return f"{region}/{ALERTS_STATE}/alerts_{region}_{instrument}.csv"
+
+
+def ops_state_relpath(writer: str) -> str:
+    """alerts_state/ops/ops_<writer>.csv (one file per writer; the watchdog's own
+    ops_watchdog.csv stays local: it reports on its machine)."""
+    return f"{ALERTS_STATE}/ops/ops_{writer}.csv"
+
+
 def buoys_state_path(region: str, website_filename: str, instrument: str, local_root: Path | None = None) -> Path:
-    """<root>/<region>/buoys_csv_state/buoys_wa_sofar.csv"""
-    name = f"{region_short(website_filename)}_{instrument}.csv"
-    return local_path(f"{region}/{BUOYS_CSV_STATE}/{name}", local_root)
+    return local_path(buoys_state_relpath(region, website_filename, instrument), local_root)
 
 
 def buoys_state_dir(region: str, local_root: Path | None = None) -> Path:
-    return local_path(f"{region}/{BUOYS_CSV_STATE}", local_root)
+    return local_path(buoys_state_dir_relpath(region), local_root)
 
 
 def alerts_state_path(region: str, instrument: str, local_root: Path | None = None) -> Path:
-    """<root>/<region>/alerts_state/alerts_<region>_<instrument>.csv"""
-    return local_path(f"{region}/{ALERTS_STATE}/alerts_{region}_{instrument}.csv", local_root)
+    return local_path(alerts_state_relpath(region, instrument), local_root)
 
 
 def ops_state_path(writer: str, local_root: Path | None = None) -> Path:
-    """<root>/alerts_state/ops/ops_<writer>.csv (one file per writer)."""
-    return local_path(f"{ALERTS_STATE}/ops/ops_{writer}.csv", local_root)
+    return local_path(ops_state_relpath(writer), local_root)
 
 
 def heartbeat_path(script: str, local_root: Path | None = None) -> Path:
