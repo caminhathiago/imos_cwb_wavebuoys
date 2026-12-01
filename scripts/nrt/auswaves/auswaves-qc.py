@@ -10,6 +10,10 @@ Per site (Sofar, Datawell and OMC sites of buoys_metadata.csv), in order:
              needs the next point, so the newest flags change on the next run); the tests'
              look-back (mean/std window, flat-line time) is read before it but its flags are
              not rewritten ("historical flags are not changed");
+             late records (a buoy uploading a backlog): the window is extended back to the
+             oldest raw day of the last LATE_MAX_DAYS whose local raw file is newer than its
+             local qc file (or has no qc file and was written after the previous QC run) --
+             file times only, nothing is read for the check; no local mirror -> no extension;
              qc config = qc_config.csv rows of the site's ``qc_config_id``;
   EXTRACT    raw_data of the streams with QC'd variables (see wavebuoy_nrt/qc/streams.py);
   TRANSFORM  raw -> internal variables -> tests + summaries (wavebuoy_nrt/qc/qc.py);
@@ -32,9 +36,12 @@ flags into the AusWaves CSVs:
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
 
@@ -52,24 +59,79 @@ SCRIPT = "auswaves-qc"
 INSTRUMENTS = ("sofar", "datawell", "omc")
 NEIGHBOUR_MARGIN = timedelta(hours=6)   # rate of change / spike neighbours before the window
 SUMMARIES = ("waves_qc", "sea_qc", "swell_qc", "surface_temp_qc", "bottom_temp_qc", "position_qc")
+LATE_MAX_DAYS = 31                      # as the proc scripts' catch-up limit
 
 
 # =============================================================================
 # plan
 # =============================================================================
 
-def plan(site: Site, args, now: datetime, log) -> tuple[qc.QcConfig, pd.Timestamp, pd.Timestamp, list]:
+def previous_run_utc(root: Path) -> float | None:
+    """End of the previous QC run (its heartbeat), as a POSIX time; None if unknown."""
+    try:
+        hb = json.loads(paths.heartbeat_path(SCRIPT, root).read_text(encoding="utf-8"))
+        return pd.Timestamp(hb["finished_utc"]).timestamp()
+    except Exception:
+        return None
+
+
+def late_raw_days(site: Site, root: Path, before: date, now: datetime,
+                  previous_run: float | None) -> list[tuple[date, Path]]:
+    """Raw days before ``before`` (last LATE_MAX_DAYS) with records QC has not seen:
+    (day, local qc file) where the local raw file is newer than its qc file, or has no qc
+    file and was written after the previous QC run. File times only."""
+    out = []
+    for spec in STREAMS[site.type]:
+        for source in spec.sources:
+            for d in days_between(now - timedelta(days=LATE_MAX_DAYS), datetime.combine(before, datetime.min.time())):
+                if d >= before:
+                    continue
+                raw = paths.local_path(paths.raw_relpath(site.region, site.name, spec.stream, d, source), root)
+                try:
+                    raw_mtime = raw.stat().st_mtime
+                except OSError:
+                    continue
+                qcf = paths.local_path(paths.qc_relpath(site.region, site.name, spec.stream, d, source), root)
+                try:
+                    late = raw_mtime > qcf.stat().st_mtime
+                except OSError:
+                    late = previous_run is not None and raw_mtime > previous_run
+                if late:
+                    out.append((d, qcf))
+    return out
+
+
+def plan(site: Site, args, now: datetime, log, root: Path, previous_run: float | None
+         ) -> tuple[qc.QcConfig, pd.Timestamp, pd.Timestamp, list, list]:
     if site.qc_config_id is None:
         raise ValueError("qc_config_id is empty in buoys_metadata.csv")
     config = qc.load_qc_config(args.qc_config, site.qc_config_id)
     end = parse_utc(args.end) or pd.Timestamp(now)
     start = parse_utc(args.start) or end - timedelta(hours=args.hours)
+    late = []
+    if not (args.start or args.end):
+        late = late_raw_days(site, root, start.date(), now, previous_run)
+        if late:
+            first = min(d for d, _ in late)
+            start = pd.Timestamp(first, tz="UTC")
+            log.info(f"late records: raw day(s) {sorted({str(d) for d, _ in late})} changed since their QC; "
+                     f"window extended to {first}")
     lookback = timedelta(hours=config.lookback_hours()) + NEIGHBOUR_MARGIN
     raw_days = days_between((start - lookback).to_pydatetime(), end.to_pydatetime())
     log.debug(f"qc config {config.config_id} ({config.version}): {', '.join(config.thresholds)}; "
               f"window {start:%Y-%m-%d %H:%M}..{end:%Y-%m-%d %H:%M} UTC; look-back {lookback}; "
               f"raw days {raw_days[0]}..{raw_days[-1]}")
-    return config, start, end, raw_days
+    return config, start, end, raw_days, late
+
+
+def mark_late_days_done(late: list[tuple[date, Path]], storage: AusWavesStorage) -> None:
+    """Late days whose qc file did not change (same flags) keep an old file time: touch the
+    local qc file so the next run does not re-detect them."""
+    if storage.dry_run:
+        return
+    for _, qcf in late:
+        if qcf.exists():
+            os.utime(qcf)
 
 
 # =============================================================================
@@ -176,10 +238,14 @@ def main(run: logs.RunLog, args) -> None:
         storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
     )
 
+    previous_run = previous_run_utc(root)
+
     def process(site: Site, ctx) -> None:
-        config, start, end, raw_days = plan(site, args, now, ctx.at("plan"))
+        config, start, end, raw_days, late = plan(site, args, now, ctx.at("plan"), root, previous_run)
         outcome = qualify_site(storage, site, config, start, end, raw_days, ctx)
         report(run, site, storage, config, outcome)
+        if not any(r.s3_ok is False or not r.local_ok for r in outcome["results"]):
+            mark_late_days_done(late, storage)
 
     for_each_site(run, sites, process)
 
