@@ -74,8 +74,10 @@ def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, s
         "",
         "Issues:",
     ]
-    for key, items in to_send.items():
-        lines.append(_issue_line(items[0]) + (f"  (x{len(items)})" if len(items) > 1 else ""))
+    for n, (key, items) in enumerate(to_send.items()):   # '- ' + blank line between: readable on a phone
+        if n:
+            lines.append("")
+        lines.append("- " + _issue_line(items[0]) + (f"  (x{len(items)})" if len(items) > 1 else ""))
     if muted:
         lines += ["", f"{muted} further issue(s) not listed: muted after 3 emails (7 days)."]
     lines += ["", "Each issue is emailed at most 3 times, then muted for 7 days."]

@@ -26,12 +26,12 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from wavebuoy_nrt.auswaves import paths
+from wavebuoy_nrt.core import paths
 
 LOCAL_TZ = ZoneInfo("Australia/Perth")
-NAMESPACE = "wavebuoy_nrt.auswaves"
+NAMESPACE = "wavebuoy_nrt"  # every module logger of the package (core, ingest, monitoring, auswaves)
 
-FORMAT = "%(asctime)s | %(levelname)-8s | %(site)s | %(stage)s | %(message)s"
+FORMAT = "- %(asctime)s | %(levelname)-8s | %(site)s | %(stage)s | %(message)s"   # '- ': readable on a phone
 
 # site statuses
 OK = "OK"

@@ -61,7 +61,7 @@ $subject = "[AusWaves ops] pipelines not running on $env:COMPUTERNAME ($($stale.
 $body = @"
 The AusWaves watchdog on $env:COMPUTERNAME found heartbeats older than $MaxAgeMinutes min (or missing) at ${stamp}:
 
-$($stale -join "`r`n")
+$(($stale | ForEach-Object { "- $_" }) -join "`r`n`r`n")
 
 Check the Task Scheduler task "AusWaves chain" (last run result, enabled, running/hung),
 the launcher history ($logDir\launcher_history.log) and the run logs under $root\log_files.

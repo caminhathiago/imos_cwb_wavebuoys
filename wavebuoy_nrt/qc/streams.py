@@ -10,13 +10,22 @@ QC file columns (one row per raw timestamp):
 
     timestamp, processing_source, qc_config_id, qc_config_version,
     <group>_qc ...                         summaries (waves_qc -> QF_waves / WAVE_quality_control,
-                                           surface_temp_qc -> QF_sst, bottom_temp_qc -> QF_bott_temp)
+                                           surface_temp_qc -> QF_sst, bottom_temp_qc -> QF_bott_temp,
+                                           sea_qc / swell_qc)
+    position_qc                            watch circle (Sofar waves, Datawell 0xF80; not OMC,
+                                           not drifters); not part of waves_qc
+    bulk_waves_qc                          (with sea/swell) waves_qc of the bulk record at that
+                                           time; 4 fails sea_qc / swell_qc too
     <var>_qc, <var>_gross_range, <var>_rate_of_change, <var>_spike, <var>_mean_std, <var>_flat_line
 
 Only the variables enabled in the site's qc config appear. A stream can hold several
 independent series (sensorData: surface and bottom temperature sensors); each is qualified
 on its own and the results are joined on time -- a variable without a record at that
 time has empty cells.
+
+Sofar partitions (partitionData) are matched to the bulk record (waves, same processing
+source) at the same time, else the nearest within 30 min; OMC partitions are in the bulk
+record itself.
 """
 
 from __future__ import annotations
@@ -29,9 +38,11 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import qc
 from wavebuoy_nrt.auswaves.transform.sofar import pair_partitions
 from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.core import variables as V
+from wavebuoy_nrt.ingest.timematch import nearest_index, take
+from wavebuoy_nrt.qc import qc
 from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
 
 KELVIN = 273.15
@@ -44,6 +55,7 @@ class QcStream:
     sources: tuple[str | None, ...]      # processing sources (None = unsourced stream)
     time_col: str
     series: Callable[[pd.DataFrame], list[pd.DataFrame]]   # raw (with '_t') -> [time + variables]
+    bulk_from: str | None = None         # stream holding the bulk waves_qc (same source) for sea/swell
 
 
 def _num(df: pd.DataFrame, col: str) -> np.ndarray:
@@ -62,6 +74,7 @@ def _sofar_waves(raw: pd.DataFrame) -> list[pd.DataFrame]:
         "tm": _num(raw, "meanPeriod"), "dp": _num(raw, "peakDirection"),
         "dpspr": _num(raw, "peakDirectionalSpread"), "dm": _num(raw, "meanDirection"),
         "dmspr": _num(raw, "meanDirectionalSpread"),
+        "lat": _num(raw, "latitude"), "lon": _num(raw, "longitude"),
     })]
 
 
@@ -108,6 +121,12 @@ def _datawell_f25(raw: pd.DataFrame) -> list[pd.DataFrame]:
                           "dp": np.rad2deg(_num(raw, "dp_rad")), "dpspr": np.rad2deg(_num(raw, "dpspr_rad"))})]
 
 
+def _datawell_f80(raw: pd.DataFrame) -> list[pd.DataFrame]:
+    raw = _one_per_time(raw)
+    return [pd.DataFrame({"time": raw["_t"], "lat": np.rad2deg(_num(raw, "lat_rad")),
+                          "lon": np.rad2deg(_num(raw, "lon_rad"))})]
+
+
 def _datawell_f82(raw: pd.DataFrame) -> list[pd.DataFrame]:
     raw = _one_per_time(raw)
     return [pd.DataFrame({"time": raw["_t"], "sst": _num(raw, "temp_k") - KELVIN})]
@@ -132,12 +151,13 @@ STREAMS: dict[str, tuple[QcStream, ...]] = {
     "sofar": (
         QcStream("waves", HDR_EMB, "timestamp", _sofar_waves),
         QcStream("surfaceTemp", HDR_EMB, "timestamp", _sofar_surface_temp),
-        QcStream("partitionData", HDR_EMB, "timestamp", _sofar_partitions),
+        QcStream("partitionData", HDR_EMB, "timestamp", _sofar_partitions, bulk_from="waves"),
         QcStream("sensorData", (None,), "timestamp", _sofar_sensor),
     ),
     "datawell": (
         QcStream("0xF25", (None,), "timestamp", _datawell_f25),
         QcStream("0xF82", (None,), "timestamp", _datawell_f82),
+        QcStream("0xF80", (None,), "timestamp", _datawell_f80),
     ),
     "omc": (
         QcStream("waves", (None,), "time", _omc_waves),
@@ -149,10 +169,14 @@ STREAMS: dict[str, tuple[QcStream, ...]] = {
 # qualify
 # =============================================================================
 
-def qualify(raw: pd.DataFrame, spec: QcStream, config: qc.QcConfig, source: str | None) -> pd.DataFrame:
+def qualify(raw: pd.DataFrame, spec: QcStream, config: qc.QcConfig, source: str | None,
+            bulk: pd.DataFrame | None = None,
+            deployment: tuple | None = None) -> pd.DataFrame:
     """Raw table of one stream/source -> QC table (META_COLUMNS + flags), one row per raw time.
 
-    Empty if the stream has no data or none of its variables is enabled in ``config``.
+    ``bulk``: the QC table of ``spec.bulk_from`` (same source), whose waves_qc is matched to
+    each record (sea/swell). Empty if the stream has no data or none of its variables is
+    enabled in ``config``. ``deployment`` = (DeployLat, DeployLon, DeployDepth, search_rad) for position_qc.
     """
     if raw is None or raw.empty or spec.time_col not in raw:
         return pd.DataFrame()
@@ -160,9 +184,15 @@ def qualify(raw: pd.DataFrame, spec: QcStream, config: qc.QcConfig, source: str 
     raw["_t"] = pd.to_datetime(raw[spec.time_col], utc=True)
     results = []
     for series in spec.series(raw):
-        if not any(v in config.thresholds for v in series.columns if v != "time"):
+        has_position = config.position is not None and deployment is not None and "lat" in series
+        if not has_position and not any(v in config.thresholds for v in series.columns if v != "time"):
             continue
-        results.append(qc.run_qc(series, config))
+        if bulk is not None and not bulk.empty and "waves_qc" in bulk:
+            b = pd.DataFrame({"_t": bulk["_t"], "waves_qc": pd.to_numeric(bulk["waves_qc"]).astype(float)})
+            b = b.dropna().sort_values("_t").reset_index(drop=True)
+            series = series.copy()
+            series["bulk_waves_qc"] = take(b, nearest_index(series["time"], b["_t"]), "waves_qc")
+        results.append(qc.run_qc(series, config, deployment))
     results = [r for r in results if len(r.columns) > 1]
     if not results:
         return pd.DataFrame()
@@ -177,14 +207,13 @@ def qualify(raw: pd.DataFrame, spec: QcStream, config: qc.QcConfig, source: str 
         "qc_config_id": config.config_id,
         "qc_config_version": config.version,
     })
-    groups = [c for c in flag_cols if c.endswith("_qc") and c[:-3] in _GROUPS]
+    groups = [f"{g}_qc" for g in V.GROUPS if f"{g}_qc" in flag_cols]
+    groups += [c for c in ("bulk_waves_qc", "position_qc") if c in flag_cols]
     for c in groups + [c for c in flag_cols if c not in groups]:
         out[c] = merged[c].astype("Int64")
     out["_t"] = merged["time"]
     return out
 
-
-_GROUPS = {"waves", "partitions", "surface_temp", "bottom_temp"}
 
 
 # =============================================================================
@@ -231,6 +260,7 @@ def write_qc_days(storage: AusWavesStorage, region: str, site: str, stream: str,
         new_content = render_qc_file(rows, existing, start, end)
         if new_content == content:
             unchanged += 1
+            storage.sync_local(relpath, content)
             continue
         results.append(storage.write_bytes(relpath, new_content))
         n_rows += len(rows)
@@ -251,10 +281,12 @@ def attach_qc(raw: pd.DataFrame, flags: pd.DataFrame, time_col: str,
     if raw is None or raw.empty:
         return raw
     out = raw.copy()
-    t = pd.to_datetime(out[time_col], utc=True)
+    # qc files store whole seconds; raw times can carry milliseconds (e.g. 06:26:14.800)
+    t = pd.to_datetime(out[time_col], utc=True).dt.floor("s")
     if flags is None or flags.empty:
         return out
-    f = flags.drop_duplicates(subset="_t", keep="last").set_index("_t")
+    f = flags.assign(_t=pd.to_datetime(flags["_t"], utc=True).dt.floor("s"))
+    f = f.drop_duplicates(subset="_t", keep="last").set_index("_t")
     for c in columns:
         if c in f:
             out[c] = t.map(pd.to_numeric(f[c], errors="coerce")).to_numpy(dtype=float)
