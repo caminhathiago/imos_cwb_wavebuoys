@@ -1,4 +1,12 @@
-"""raw_data archiving and continuity lookups (shared by the instrument pipelines)."""
+"""raw_data: archive tables into daily files and read them back.
+
+Layout: <region>/<site>/raw_data/<stream>/[<hdr|embedded>/]YYYY/MM/<site>_YYYYMMDD.csv
+(S3 + local, see core.paths). Shared by every ingest script, the products and monitoring.
+
+Datawell streams ('0xF25', '0xF80', ...) are the receiver's monthly files copied as they are
+to <region>/<site>/raw_data/YYYY/MM/: ``load_raw`` / ``latest_raw_record`` read them through
+ingest.sources.datawell, so callers use the same calls for every instrument.
+"""
 
 from __future__ import annotations
 
@@ -9,8 +17,9 @@ from datetime import date
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import paths, writer
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage, WriteResult
+from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
+from wavebuoy_nrt.ingest.sources import datawell
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +112,8 @@ def latest_raw_record(storage: AusWavesStorage, region: str, site: str, stream: 
                       sources: list[str | None], today: date, time_col: str = "timestamp",
                       months_back: int = DEFAULT_MONTHS_BACK) -> dict | None:
     """Newest raw record of ``stream`` across ``sources`` (None = unsourced), with a parsed '_time'."""
+    if datawell.is_code(stream):
+        return datawell.latest_record(storage, region, site, stream, today, months_back)
     best = None
     for source in sources:
         files = recent_daily_files(storage, paths.raw_dir(region, site, stream, source), today, months_back)
@@ -121,26 +132,8 @@ def latest_raw_record(storage: AusWavesStorage, region: str, site: str, stream: 
 
 def load_raw(storage: AusWavesStorage, region: str, site: str, stream: str, source: str | None,
              days: list[date]) -> pd.DataFrame:
+    if datawell.is_code(stream):
+        return datawell.load_days(storage, region, site, stream, days)
     frames = [read_raw_csv(storage, paths.raw_relpath(region, site, stream, d, source)) for d in days]
     frames = [f for f in frames if not f.empty]
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-
-
-def read_text_archive_day(storage: AusWavesStorage, region: str, site: str, day: date) -> tuple[bytes | None, pd.DataFrame]:
-    content = storage.read_bytes(paths.text_archive_relpath(region, site, day))
-    if not content:
-        return None, pd.DataFrame()
-    return content, writer.read_auswaves_csv(content)
-
-
-def latest_text_archive_time(storage: AusWavesStorage, region: str, site: str, today: date,
-                             months_back: int = DEFAULT_MONTHS_BACK) -> pd.Timestamp | None:
-    files = recent_daily_files(storage, paths.text_archive_dir(region, site), today, months_back)
-    for rp in reversed(files):
-        content = storage.read_bytes(rp)
-        if not content:
-            continue
-        df = writer.read_auswaves_csv(content)
-        if not df.empty:
-            return df["time"].max()
-    return None

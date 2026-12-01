@@ -23,8 +23,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'auswaves-common.ps1')
 
 $Chain = @('sofar-raw', 'datawell-raw', 'omc-raw', 'qc', 'sofar-proc', 'datawell-proc', 'omc-proc',
-           'buoys-csv-publish', 'alerts') | ForEach-Object { "auswaves-$_" }
-$Chain += @('aodn-netcdf')   # AODN chain (own task)
+           'buoys-csv-publish', 'alerts', 'mem-plots') | ForEach-Object { "auswaves-$_" }
+$Chain += @('aodn-netcdf', 'aodn-ftp-push')   # AODN chain (own task)
 
 $envVars = Read-DotEnv -Path (Join-Path $RepoDir '.env')
 $root = Get-LocalRoot -Env $envVars -Override $LocalRoot

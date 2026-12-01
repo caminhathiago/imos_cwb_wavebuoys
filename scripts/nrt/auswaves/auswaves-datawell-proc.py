@@ -1,6 +1,7 @@
 """AusWaves -- Datawell DWR4 (UWA-owned): raw_data -> text_archive CSVs.
 
-raw_data/0xFxx is filled from the receiver files by auswaves-datawell-raw.py.
+raw_data/YYYY/MM holds the receiver's monthly {0xFxx} files, copied as they are by
+auswaves-datawell-raw.py.
 
 Per site, in order:
   plan       newest row in text_archive -> process records after it

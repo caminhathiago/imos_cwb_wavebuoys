@@ -23,7 +23,8 @@ Per site, in order:
   report     one status line per site.
 
 Products: bulk (Sofar, Datawell, OMC), spectral (Sofar). Data before 18:00 site-local on the
-first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. Validation and the FTP push to AODN are not part of this step yet.
+first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. The FTP push to AODN
+is the next step of the AODN task (aodn-ftp-push.py).
 
 Usage: python aodn-netcdf.py [-s Site ...] [--instruments sofar datawell omc]
                              [--products bulk spectral] [--from ISO] [--dry-run] [--no-email]

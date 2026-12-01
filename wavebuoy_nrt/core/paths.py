@@ -26,6 +26,7 @@ LOCAL_BASE_ENV = "AUSWAVES_LOCAL_BASE"
 TEXT_ARCHIVE = "text_archive"
 RAW_DATA = "raw_data"
 QC = "qc"
+MEM_PLOT = "mem_plot"
 BUOYS_CSV_STATE = "buoys_csv_state"
 ALERTS_STATE = "alerts_state"
 STATE = "state"
@@ -123,6 +124,21 @@ def raw_relpath(
 ) -> str:
     d = _day(d)
     return f"{raw_dir(region, site, stream, processing_source)}{d:%Y}/{d:%m}/{_daily_file(site, d)}"
+
+
+def datawell_month_dir(region: str, site: str, year: int, month: int) -> str:
+    """Datawell receiver files, copied as they are: <region>/<site>/raw_data/YYYY/MM/
+    (e.g. .../raw_data/2026/12/Dev_site{0xF25}2026-12.csv and the .dwtp files)."""
+    return f"{region}/{site}/{RAW_DATA}/{year:04d}/{month:02d}/"
+
+
+def mem_plot_relpath(region: str, site: str, t: datetime) -> str:
+    """<region>/<site>/mem_plot/YYYY/MM/<site>_MEMplot_YYYYmmdd_HHMMUTC.jpg (MATLAB make_MEM_plot.m name)."""
+    return f"{region}/{site}/{MEM_PLOT}/{t:%Y}/{t:%m}/{site}_MEMplot_{t:%Y%m%d_%H%M}UTC.jpg"
+
+
+def mem_plot_dir(region: str, site: str) -> str:
+    return f"{region}/{site}/{MEM_PLOT}/"
 
 
 def qc_dir(region: str, site: str, stream: str, processing_source: str | None = None) -> str:

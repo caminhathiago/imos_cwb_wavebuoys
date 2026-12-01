@@ -4,9 +4,9 @@ REM AusWaves pipelines launcher (Task Scheduler entry point)
 REM
 REM   auswaves-pipelines.bat chain           hourly chain, in order:
 REM       sofar-raw, datawell-raw, omc-raw, qc, sofar-proc, datawell-proc, omc-proc,
-REM       buoys-csv-publish, alerts
+REM       buoys-csv-publish, alerts, mem-plots
 REM       (every step runs even if an earlier one failed; exit code = worst step)
-REM   auswaves-pipelines.bat aodn            AODN chain (own scheduled task): aodn-netcdf
+REM   auswaves-pipelines.bat aodn            AODN chain (own scheduled task): aodn-netcdf, aodn-ftp-push
 REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw, auswaves-sofar-raw or
 REM                                          aodn-netcdf (scripts\nrt\aodn)
 REM
@@ -42,8 +42,8 @@ if defined AUSWAVES_REPO_DIR set "REPO_DIR=%AUSWAVES_REPO_DIR%"
 
 set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
 set "LAUNCHER_DIR=%SCRIPT_DIR%\launchers"
-set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts"
-set "CHAIN_AODN=aodn-netcdf"
+set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts mem-plots"
+set "CHAIN_AODN=aodn-netcdf aodn-ftp-push"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "CHECK_FLAGS="

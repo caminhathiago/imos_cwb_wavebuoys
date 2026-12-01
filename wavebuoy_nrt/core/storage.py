@@ -98,6 +98,17 @@ class AusWavesStorage:
             if p.is_file() and not p.name.startswith(".")
         )
 
+    def list_sizes(self, dir_relpath: str) -> dict[str, int]:
+        """{relpath: size} of every file below ``dir_relpath`` (S3, or local in dry-run)."""
+        dir_relpath = dir_relpath.rstrip("/") + "/"
+        if self.s3 is not None:
+            return {k[len(self.prefix):]: n for k, n in self.s3.list_sizes(self._key(dir_relpath)).items()}
+        base = paths.local_path(dir_relpath, self.local_root)
+        if not base.exists():
+            return {}
+        return {p.relative_to(self.local_root).as_posix(): p.stat().st_size
+                for p in base.rglob("*") if p.is_file()}
+
     def latest_daily_relpaths(self, dir_relpath: str, n: int = 1) -> list[str]:
         """The ``n`` most recent daily ``<site>_YYYYMMDD.csv`` files below a folder, oldest first."""
         daily = []

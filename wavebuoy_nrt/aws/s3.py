@@ -59,6 +59,14 @@ class AusWavesS3:
     def put_bytes(self, key: str, data: bytes, content_type: str = "text/csv") -> None:
         self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
 
+    def list_sizes(self, prefix: str) -> dict[str, int]:
+        """{key: size in bytes} of every object under ``prefix`` (paginated)."""
+        sizes: dict[str, int] = {}
+        paginator = self.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            sizes.update({obj["Key"]: obj["Size"] for obj in page.get("Contents", [])})
+        return sizes
+
     def list_keys(self, prefix: str) -> list[str]:
         """All keys under ``prefix`` (paginated), sorted."""
         keys: list[str] = []

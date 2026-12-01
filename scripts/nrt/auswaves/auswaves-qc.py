@@ -54,6 +54,7 @@ from wavebuoy_nrt.core.metadata import Site, load_sites
 from wavebuoy_nrt.core.ops import for_each_site, run_script
 from wavebuoy_nrt.core.storage import AusWavesStorage
 from wavebuoy_nrt.ingest.archive import load_raw
+from wavebuoy_nrt.ingest.sources import datawell
 
 SCRIPT = "auswaves-qc"
 INSTRUMENTS = ("sofar", "datawell", "omc")
@@ -82,6 +83,8 @@ def late_raw_days(site: Site, root: Path, before: date, now: datetime,
     file and was written after the previous QC run. File times only."""
     out = []
     for spec in STREAMS[site.type]:
+        if datawell.is_code(spec.stream):
+            continue     # monthly files change every run (receiver writes in time order): 48 h window only
         for source in spec.sources:
             for d in days_between(now - timedelta(days=LATE_MAX_DAYS), datetime.combine(before, datetime.min.time())):
                 if d >= before:

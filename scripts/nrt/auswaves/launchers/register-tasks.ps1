@@ -80,8 +80,8 @@ Write-Output "AODN:     cmd.exe /c `"$bat`" aodn   (hourly at hh:45, 40 min limi
 Write-Output "Watchdog: $watchdog   (every 30 min at hh:25/hh:55, 5 min limit)"
 
 if ($PSCmdlet.ShouldProcess("$TaskFolder (3 tasks)", 'Register scheduled tasks')) {
-    $aodnDesc = 'AODN hourly chain: netCDF products (bulk + spectra) from raw_data + qc'
-    $chainDesc = 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts'
+    $aodnDesc = 'AODN hourly chain: netCDF products (bulk + spectra) from raw_data + qc; FTP push'
+    $chainDesc = 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts; MEM plots'
     $wdDesc = 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale'
     if ($LoggedOnOnly) {
         $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
