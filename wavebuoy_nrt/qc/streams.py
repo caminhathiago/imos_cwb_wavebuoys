@@ -6,13 +6,17 @@ later use from it; the flags are archived next to raw_data with the same layout:
     raw_data/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv
     qc/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv
 
+Datawell (raw_data = the receiver's monthly files): qc/waves/ (0xF25, with position_qc of
+the nearest 0xF80 GPS fix within 30 min, as Sofar waves) and qc/sst/ (0xF82), daily files
+as above (see paths.DATAWELL_QC_FOLDERS).
+
 QC file columns (one row per raw timestamp):
 
     timestamp, processing_source, qc_config_id, qc_config_version,
     <group>_qc ...                         summaries (waves_qc -> QF_waves / WAVE_quality_control,
                                            surface_temp_qc -> QF_sst, bottom_temp_qc -> QF_bott_temp,
                                            sea_qc / swell_qc)
-    position_qc                            watch circle (Sofar waves, Datawell 0xF80; not OMC,
+    position_qc                            watch circle (Sofar and Datawell waves; not OMC,
                                            not drifters); not part of waves_qc
     bulk_waves_qc                          (with sea/swell) waves_qc of the bulk record at that
                                            time; 4 fails sea_qc / swell_qc too
@@ -56,6 +60,7 @@ class QcStream:
     time_col: str
     series: Callable[[pd.DataFrame], list[pd.DataFrame]]   # raw (with '_t') -> [time + variables]
     bulk_from: str | None = None         # stream holding the bulk waves_qc (same source) for sea/swell
+    position_from: str | None = None     # stream with the GPS fixes (nearest <= 30 min) for position_qc
 
 
 def _num(df: pd.DataFrame, col: str) -> np.ndarray:
@@ -155,9 +160,8 @@ STREAMS: dict[str, tuple[QcStream, ...]] = {
         QcStream("sensorData", (None,), "timestamp", _sofar_sensor),
     ),
     "datawell": (
-        QcStream("0xF25", (None,), "timestamp", _datawell_f25),
-        QcStream("0xF82", (None,), "timestamp", _datawell_f82),
-        QcStream("0xF80", (None,), "timestamp", _datawell_f80),
+        QcStream("0xF25", (None,), "timestamp", _datawell_f25, position_from="0xF80"),   # qc/waves
+        QcStream("0xF82", (None,), "timestamp", _datawell_f82),                          # qc/sst
     ),
     "omc": (
         QcStream("waves", (None,), "time", _omc_waves),
@@ -169,21 +173,41 @@ STREAMS: dict[str, tuple[QcStream, ...]] = {
 # qualify
 # =============================================================================
 
+def _positions(gps_raw: pd.DataFrame | None, time_col: str) -> pd.DataFrame:
+    """GPS raw table (Datawell 0xF80) -> time, lat, lon (degrees), sorted."""
+    if gps_raw is None or gps_raw.empty or time_col not in gps_raw:
+        return pd.DataFrame()
+    gps = gps_raw.assign(_t=pd.to_datetime(gps_raw[time_col], utc=True))
+    return _datawell_f80(gps)[0].dropna(subset=["lat", "lon"]).reset_index(drop=True)
+
+
+def _with_positions(series: pd.DataFrame, gps: pd.DataFrame) -> pd.DataFrame:
+    """lat / lon of the nearest GPS fix within 30 min (NaN if none) -> position_qc of the record."""
+    idx = nearest_index(series["time"], gps["time"]) if not gps.empty else np.full(len(series), -1)
+    return series.assign(lat=take(gps, idx, "lat"), lon=take(gps, idx, "lon"))
+
+
 def qualify(raw: pd.DataFrame, spec: QcStream, config: qc.QcConfig, source: str | None,
             bulk: pd.DataFrame | None = None,
-            deployment: tuple | None = None) -> pd.DataFrame:
+            deployment: tuple | None = None,
+            positions: pd.DataFrame | None = None) -> pd.DataFrame:
     """Raw table of one stream/source -> QC table (META_COLUMNS + flags), one row per raw time.
 
     ``bulk``: the QC table of ``spec.bulk_from`` (same source), whose waves_qc is matched to
-    each record (sea/swell). Empty if the stream has no data or none of its variables is
-    enabled in ``config``. ``deployment`` = (DeployLat, DeployLon, DeployDepth, search_rad) for position_qc.
+    each record (sea/swell). ``positions``: raw table of ``spec.position_from`` (GPS fixes),
+    the nearest fix within 30 min is the record's position for position_qc. Empty if the stream
+    has no data or none of its variables is enabled in ``config``. ``deployment`` = (DeployLat,
+    DeployLon, DeployDepth, search_rad) for position_qc.
     """
     if raw is None or raw.empty or spec.time_col not in raw:
         return pd.DataFrame()
     raw = raw.copy()
     raw["_t"] = pd.to_datetime(raw[spec.time_col], utc=True)
+    gps = _positions(positions, spec.time_col) if spec.position_from else None
     results = []
     for series in spec.series(raw):
+        if gps is not None and "lat" not in series:
+            series = _with_positions(series, gps)
         has_position = config.position is not None and deployment is not None and "lat" in series
         if not has_position and not any(v in config.thresholds for v in series.columns if v != "time"):
             continue

@@ -17,7 +17,8 @@ Per site (Sofar, Datawell and OMC sites of buoys_metadata.csv), in order:
              qc config = qc_config.csv rows of the site's ``qc_config_id``;
   EXTRACT    raw_data of the streams with QC'd variables (see wavebuoy_nrt/qc/streams.py);
   TRANSFORM  raw -> internal variables -> tests + summaries (wavebuoy_nrt/qc/qc.py);
-  LOAD       qc/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv: rows in the window
+  LOAD       qc/<stream>/[hdr|embedded/]YYYY/MM/<site>_YYYYMMDD.csv (Datawell: qc/waves/
+             with position_qc from 0xF80, qc/sst/): rows in the window
              replaced, rows before kept; a file is only written when it changes --
              S3 first, then local;
   report     one status line per site in the run log.
@@ -149,9 +150,12 @@ def qualify_site(storage: AusWavesStorage, site: Site, config: qc.QcConfig, star
         for source in spec.sources:
             label = f"{spec.stream}/{source}" if source else spec.stream
             raw = load_raw(storage, site.region, site.name, spec.stream, source, raw_days)        # EXTRACT
+            positions = load_raw(storage, site.region, site.name, spec.position_from, source, raw_days) \
+                if spec.position_from else None
             bulk = qualified.get((spec.bulk_from, source)) if spec.bulk_from else None
             flags = qualify(raw, spec, config, source, bulk,                                    # TRANSFORM
-                            deployment=(site.deploy_lat, site.deploy_lon, site.deploy_depth, site.search_rad))
+                            deployment=(site.deploy_lat, site.deploy_lon, site.deploy_depth, site.search_rad),
+                            positions=positions)
             qualified[(spec.stream, source)] = flags
             if flags.empty:
                 ctx.at("transform").debug(f"{label}: no data or no enabled variables")

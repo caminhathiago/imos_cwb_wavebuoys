@@ -7,8 +7,8 @@ Per site, in order:
   plan       newest row in text_archive -> process records after it
              (no history -> last 24 h; --after overrides; at most 31 days);
   EXTRACT    raw_data 0xF25 (waves), 0xF80 (GPS) and 0xF82 (temperature/current) for
-             the days in the window, with the QC flags auswaves-qc.py archived for 0xF25 /
-             0xF82, plus the existing daily CSVs (to merge into);
+             the days in the window, with the QC flags auswaves-qc.py archived for 0xF25
+             (qc/waves) / 0xF82 (qc/sst), plus the existing daily CSVs (to merge into);
   TRANSFORM  -> AusWaves rows (see transform/datawell.py); QF_* = the archived QARTOD
              flags (no flag -> 2 + warning); rows of the last 48 h are rebuilt too;
   LOAD       add the new rows to the daily CSVs (UTC days) and refresh the QF_* fields of

@@ -141,9 +141,14 @@ def mem_plot_dir(region: str, site: str) -> str:
     return f"{region}/{site}/{MEM_PLOT}/"
 
 
+DATAWELL_QC_FOLDERS = {"0xF25": "waves", "0xF82": "sst"}   # 0xF80 position_qc is in the waves files
+
+
 def qc_dir(region: str, site: str, stream: str, processing_source: str | None = None) -> str:
-    """QC flags mirror raw_data: <region>/<site>/qc/<stream>/[<hdr|embedded>/]"""
-    return raw_dir(region, site, stream, processing_source).replace(f"/{RAW_DATA}/", f"/{QC}/", 1)
+    """QC flags: <region>/<site>/qc/<stream>/[<hdr|embedded>/] (Sofar, OMC: as raw_data);
+    Datawell streams by variable: 0xF25 -> qc/waves/, 0xF82 -> qc/sst/."""
+    folder = DATAWELL_QC_FOLDERS.get(stream, stream)
+    return raw_dir(region, site, folder, processing_source).replace(f"/{RAW_DATA}/", f"/{QC}/", 1)
 
 
 def qc_relpath(region: str, site: str, stream: str, d: date | datetime,

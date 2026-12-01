@@ -8,7 +8,8 @@ Spectral:  time, lat, lon, frequency (list), a1, b1, a2, b2, energy (lists), [po
 Sources (flexible, see SOFAR_SOURCE): AODN gets Sofar *embedded* records only. Temperature:
 Spotter surfaceTemp, else the smart-mooring sensor at position 1 (as AusWaves and the current
 AODN pipeline); Datawell 0xF82; OMC none. Position: Sofar per wave record; Datawell 0xF80
-nearest fix (<= 30 min); OMC DeployLat/DeployLon (no position test).
+nearest fix (<= 30 min; its position_qc is in the waves qc file); OMC DeployLat/DeployLon
+(no position test).
 
 Flags come from the qc/ files of the same records (waves_qc -> WAVE_quality_control,
 surface_temp_qc -> TEMP_quality_control, position_qc -> WATCH_CIRCLE_flag); a record without
@@ -108,13 +109,15 @@ def datawell_bulk(storage: AusWavesStorage, site: Site, days: list, start: pd.Ti
     waves = pd.DataFrame({"time": w["time"], "hsig": _num(w, "hs"), "tp": _num(w, "tp"),
                           "dp": np.rad2deg(_num(w, "dp_rad")), "dpspr": np.rad2deg(_num(w, "dpspr_rad"))})
     waves["waves_qc"], out.missing_flags = _flags(w, "waves_qc")
-    gps = _with_qc(storage, site, "0xF80", None, days)
+    gps = load_raw(storage, site.region, site.name, "0xF80", None, days)
+    if not gps.empty:
+        gps = gps.assign(time=pd.to_datetime(gps["timestamp"], utc=True)).drop_duplicates(subset="time", keep="last") \
+                 .sort_values("time").reset_index(drop=True)
+        gps = gps.assign(lat=np.rad2deg(_num(gps, "lat_rad")), lon=np.rad2deg(_num(gps, "lon_rad")))
     idx = nearest_index(waves["time"], gps["time"]) if not gps.empty else np.full(len(waves), -1)
-    gps = gps.assign(lat=np.rad2deg(_num(gps, "lat_rad")), lon=np.rad2deg(_num(gps, "lon_rad"))) if not gps.empty else gps
     waves["lat"], waves["lon"] = take(gps, idx, "lat"), take(gps, idx, "lon")
-    if not site.is_drifter:
-        pos = take(gps, idx, "position_qc")
-        waves["position_qc"] = np.where(np.isnan(pos), NOT_EVALUATED, pos).astype(int)
+    if not site.is_drifter:     # position_qc is in the waves qc file (nearest 0xF80 fix, as here)
+        waves["position_qc"], _ = _flags(w, "position_qc")
     out.waves = waves
 
     t = _clip(_with_qc(storage, site, "0xF82", None, days), start)
