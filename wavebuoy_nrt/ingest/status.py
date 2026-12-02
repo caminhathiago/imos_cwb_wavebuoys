@@ -30,28 +30,38 @@ from wavebuoy_nrt.ingest.sources import datawell
 
 @dataclass
 class BuoyStatus:
-    newest_time: pd.Timestamp | None = None   # newest data record (time-gap alert)
-    lat: float | None = None                  # newest position (radius alert)
+    newest_time: pd.Timestamp | None = None  # newest data record (time-gap alert)
+    lat: float | None = None  # newest position (radius alert)
     lon: float | None = None
     position_time: pd.Timestamp | None = None
-    humidity: float | None = None             # Sofar system data
+    humidity: float | None = None  # Sofar system data
     battery_voltage: float | None = None
     system_reported_at: str | None = None
-    source: str = ""                          # where the values came from (for the log)
+    source: str = ""  # where the values came from (for the log)
 
 
 def newer(a: BuoyStatus, b: BuoyStatus) -> BuoyStatus:
     """Field-wise newest of two statuses of the same buoy (e.g. S3 vs local copy)."""
+
     def _later(x, y):
         return x if y is None or (x is not None and x >= y) else y
 
     out = BuoyStatus(newest_time=_later(a.newest_time, b.newest_time))
-    pos = a if _later(a.position_time, b.position_time) == a.position_time and a.position_time is not None else b
+    pos = (
+        a
+        if _later(a.position_time, b.position_time) == a.position_time
+        and a.position_time is not None
+        else b
+    )
     out.lat, out.lon, out.position_time = pos.lat, pos.lon, pos.position_time
     sys_src = a if (a.system_reported_at or "") >= (b.system_reported_at or "") else b
-    out.humidity, out.battery_voltage, out.system_reported_at = \
-        sys_src.humidity, sys_src.battery_voltage, sys_src.system_reported_at
+    out.humidity, out.battery_voltage, out.system_reported_at = (
+        sys_src.humidity,
+        sys_src.battery_voltage,
+        sys_src.system_reported_at,
+    )
     out.source = a.source if out.newest_time == a.newest_time else b.source
+
     return out
 
 
@@ -60,41 +70,88 @@ def _float(value) -> float | None:
         f = float(value)
     except (TypeError, ValueError):
         return None
+
     return None if math.isnan(f) else f
 
 
 def sofar_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatus:
     st = BuoyStatus(source="raw_data/waves + raw_data/system")
-    newest = latest_raw_record(storage, site.region, site.name, "waves", ["hdr", "embedded"], now.date())
+    newest = latest_raw_record(
+        storage, site.region, site.name, "waves", ["hdr", "embedded"], now.date()
+    )
+
     if newest:
         st.newest_time = newest["_time"]
         lat, lon = _float(newest.get("latitude")), _float(newest.get("longitude"))
+
         if lat is not None and lon is not None:
             st.lat, st.lon, st.position_time = lat, lon, newest["_time"]
-    system = latest_raw_record(storage, site.region, site.name, "system", [None], now.date(),
-                               time_col="reported_at")
+
+    system = latest_raw_record(
+        storage,
+        site.region,
+        site.name,
+        "system",
+        [None],
+        now.date(),
+        time_col="reported_at",
+    )
+
     if system:
         st.humidity = _float(system.get("humidity"))
         st.battery_voltage = _float(system.get("batteryVoltage"))
         st.system_reported_at = str(system.get("reported_at"))
+
     return st
 
 
 def omc_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatus:
     st = BuoyStatus(source="raw_data/waves")
-    newest = latest_raw_record(storage, site.region, site.name, "waves", [None], now.date(), time_col="time")
+    newest = latest_raw_record(
+        storage, site.region, site.name, "waves", [None], now.date(), time_col="time"
+    )
+
     if newest:
         st.newest_time = newest["_time"]
+
     return st
 
 
 def datawell_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatus:
-    fix = latest_raw_record(storage, site.region, site.name, "0xF80", [None], now.date(), time_col=datawell.TIME_COL)
+    fix = latest_raw_record(
+        storage,
+        site.region,
+        site.name,
+        "0xF80",
+        [None],
+        now.date(),
+        time_col=datawell.TIME_COL,
+    )
+
     if fix:
         lat, lon = _float(fix.get("lat_rad")), _float(fix.get("lon_rad"))
         st = BuoyStatus(newest_time=fix["_time"], source="raw_data/0xF80")
+
         if lat is not None and lon is not None:
-            st.lat, st.lon, st.position_time = float(np.rad2deg(lat)), float(np.rad2deg(lon)), fix["_time"]
+            st.lat, st.lon, st.position_time = (
+                float(np.rad2deg(lat)),
+                float(np.rad2deg(lon)),
+                fix["_time"],
+            )
+
         return st
-    waves = latest_raw_record(storage, site.region, site.name, "0xF25", [None], now.date(), time_col=datawell.TIME_COL)
-    return BuoyStatus(newest_time=waves["_time"] if waves else None, source="raw_data/0xF25 (no 0xF80)")
+
+    waves = latest_raw_record(
+        storage,
+        site.region,
+        site.name,
+        "0xF25",
+        [None],
+        now.date(),
+        time_col=datawell.TIME_COL,
+    )
+
+    return BuoyStatus(
+        newest_time=waves["_time"] if waves else None,
+        source="raw_data/0xF25 (no 0xF80)",
+    )

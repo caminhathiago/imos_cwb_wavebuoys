@@ -18,9 +18,11 @@ import ssl
 TARGET_ENV = "AODN_FTP_TARGET"
 DIR_ENV = "AODN_FTP_DIR"
 DEFAULT_TARGET = "test"
-DEFAULT_DIR = {"aodn": "wave", "test": "pushed"}     # remote folder per server
-_CREDENTIALS = {"aodn": ("FTP_HOST", "FTP_USER", "FTP_PASSWORD"),
-                "test": ("FTP_HOST_TEST", "FTP_USER_TEST", "FTP_PASSWORD_TEST")}
+DEFAULT_DIR = {"aodn": "wave", "test": "pushed"}  # remote folder per server
+_CREDENTIALS = {
+    "aodn": ("FTP_HOST", "FTP_USER", "FTP_PASSWORD"),
+    "test": ("FTP_HOST_TEST", "FTP_USER_TEST", "FTP_PASSWORD_TEST"),
+}
 
 
 class _FTP_TLS(ftplib.FTP_TLS):
@@ -28,15 +30,21 @@ class _FTP_TLS(ftplib.FTP_TLS):
 
     def ntransfercmd(self, cmd, rest=None):
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+
         if self._prot_p:
-            conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+            conn = self.context.wrap_socket(
+                conn, server_hostname=self.host, session=self.sock.session
+            )
+
         return conn, size
 
 
 def target() -> str:
     t = (os.getenv(TARGET_ENV) or DEFAULT_TARGET).strip().lower()
+
     if t not in _CREDENTIALS:
         raise ValueError(f"{TARGET_ENV}={t!r}: expected one of {sorted(_CREDENTIALS)}")
+
     return t
 
 
@@ -52,8 +60,12 @@ class AodnFtp:
         names = _CREDENTIALS[self.target]
         host, user, password = (os.getenv(n) for n in names)
         missing = [n for n, v in zip(names, (host, user, password)) if not v]
+
         if missing:
-            raise EnvironmentError(f"FTP credentials not set in .env: {', '.join(missing)}")
+            raise EnvironmentError(
+                f"FTP credentials not set in .env: {', '.join(missing)}"
+            )
+
         self.host = host
         context = ssl.create_default_context()
         context.check_hostname = False
@@ -64,6 +76,7 @@ class AodnFtp:
         self.ftp.login(user, password)
         self.ftp.prot_p()
         self.dir = remote_dir(self.target)
+
         if self.dir:
             self.ftp.cwd(self.dir)
 
@@ -76,6 +89,7 @@ class AodnFtp:
     def put(self, name: str, data: bytes) -> int:
         """Upload ``data`` as ``name``; returns the size the server reports (checked by the caller)."""
         self.ftp.storbinary(f"STOR {name}", io.BytesIO(data))
+
         return int(self.ftp.size(name))
 
     def close(self) -> None:

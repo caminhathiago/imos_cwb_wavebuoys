@@ -30,15 +30,18 @@ class Region:
         return rf"G:\auswaves\{self.folder}"
 
 
-REGIONS: dict[str, Region] = {r.key: r for r in (
-    Region("wa", "wawaves", "buoys_wa.csv", "Australia/Perth"),
-    Region("vic", "vicwaves", "buoys_vic.csv", "Australia/Melbourne"),
-    Region("sa", "sawaves", "buoys_sa.csv", "Australia/Adelaide"),
-    Region("nsw", "nswwaves", "buoys_nsw.csv", "Australia/Sydney"),
-    Region("nt", "ntwaves", "buoys_nt.csv", "Australia/Darwin"),
-    Region("tas", "taswaves", "buoys_tas.csv", "Australia/Hobart"),
-    Region("qld", "qldwaves", "buoys_qld.csv", "Australia/Brisbane"),
-)}
+REGIONS: dict[str, Region] = {
+    r.key: r
+    for r in (
+        Region("wa", "wawaves", "buoys_wa.csv", "Australia/Perth"),
+        Region("vic", "vicwaves", "buoys_vic.csv", "Australia/Melbourne"),
+        Region("sa", "sawaves", "buoys_sa.csv", "Australia/Adelaide"),
+        Region("nsw", "nswwaves", "buoys_nsw.csv", "Australia/Sydney"),
+        Region("nt", "ntwaves", "buoys_nt.csv", "Australia/Darwin"),
+        Region("tas", "taswaves", "buoys_tas.csv", "Australia/Hobart"),
+        Region("qld", "qldwaves", "buoys_qld.csv", "Australia/Brisbane"),
+    )
+}
 BY_FOLDER: dict[str, Region] = {r.folder: r for r in REGIONS.values()}
 
 # sites whose local time differs from their region's
@@ -52,10 +55,13 @@ SITE_TIMEZONES: dict[str, str] = {
 def get(key_or_folder: str) -> Region:
     """Region by key ('wa') or folder ('wawaves')."""
     k = str(key_or_folder).strip().lower()
+
     if k in REGIONS:
         return REGIONS[k]
+
     if k in BY_FOLDER:
         return BY_FOLDER[k]
+
     raise KeyError(f"unknown region {key_or_folder!r} (known: {', '.join(REGIONS)})")
 
 

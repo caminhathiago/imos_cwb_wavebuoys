@@ -64,8 +64,8 @@ load_dotenv()
 
 PASS, NOT_EVALUATED, SUSPECT, FAIL, MISSING = 1, 2, 3, 4, 9
 FILL_VALUE = -9999.0
-FLOAT_MARGIN = 1e-6       # flat line: |difference| < tol - margin
-GAP_FACTOR = 2.0          # rate of change / spike: max neighbour distance = 2 x median interval
+FLOAT_MARGIN = 1e-6  # flat line: |difference| < tol - margin
+GAP_FACTOR = 2.0  # rate of change / spike: max neighbour distance = 2 x median interval
 MEAN_STD_MIN_COVERAGE = 0.5
 MEAN_STD_MIN_POINTS = 3
 
@@ -78,6 +78,7 @@ _BY_SEVERITY = {s: f for f, s in _SEVERITY.items()}
 # =============================================================================
 # configuration
 # =============================================================================
+
 
 @dataclass(frozen=True)
 class Thresholds:
@@ -92,11 +93,14 @@ class Thresholds:
     flat_line_suspect_h: float | None = None
     flat_line_fail_h: float | None = None
     flat_line_tol: float | None = None
-    fails_row: bool = False      # gross range failure fails the whole group (row)
+    fails_row: bool = False  # gross range failure fails the whole group (row)
 
     def lookback_hours(self) -> float:
         """Preceding data the tests need (mean/std window, flat-line fail time)."""
-        return max(self.mean_std_window_h or 0, self.flat_line_fail_h or self.flat_line_suspect_h or 0)
+        return max(
+            self.mean_std_window_h or 0,
+            self.flat_line_fail_h or self.flat_line_suspect_h or 0,
+        )
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ class PositionThresholds:
     """Watch circle: search_rad (buoys_metadata) if set and enabled, else the depth formula
     sqrt((mainline_factor*depth)^2 - depth^2) + catenary + error. Suspect beyond the circle,
     fail beyond fail_factor x circle."""
+
     mainline_factor: float
     catenary_m: float
     error_m: float
@@ -112,24 +117,35 @@ class PositionThresholds:
 
     def radius_m(self, depth: float) -> float:
         mainline = self.mainline_factor * depth
-        return float(np.sqrt(mainline ** 2 - depth ** 2) + self.catenary_m + self.error_m)
+        return float(np.sqrt(mainline**2 - depth**2) + self.catenary_m + self.error_m)
 
     def circle_m(self, depth: float | None, search_rad: float | None) -> float | None:
         """Suspect radius for a site (None if neither search_rad nor depth is known)."""
-        if self.use_search_rad and search_rad is not None and not np.isnan(search_rad) and search_rad > 0:
+
+        if (
+            self.use_search_rad
+            and search_rad is not None
+            and not np.isnan(search_rad)
+            and search_rad > 0
+        ):
             return float(search_rad)
+
         if depth is None or np.isnan(depth):
             return None
+
         return self.radius_m(depth)
 
 
 @dataclass(frozen=True)
 class QcConfig:
     config_id: int
-    version: str                            # short hash of this config's rows
-    thresholds: dict[str, Thresholds]       # internal variable name -> thresholds (enabled only)
+    version: str  # short hash of this config's rows
+    # internal variable name -> thresholds (enabled only)
+    thresholds: dict[str, Thresholds]
     source: str
-    position: PositionThresholds | None = None   # WATCH_CIRCLE row (None = disabled / absent)
+    position: PositionThresholds | None = (
+        None  # WATCH_CIRCLE row (None = disabled / absent)
+    )
 
     def lookback_hours(self) -> float:
         return max([t.lookback_hours() for t in self.thresholds.values()] + [0.0])
@@ -140,28 +156,40 @@ QC_CONFIG_ENV = "AUSWAVES_QC_CONFIG"
 
 def default_qc_config_file() -> Path:
     """AUSWAVES_QC_CONFIG if set (e.g. the dev config while testing), else METADATA_PATH/qc_config.csv."""
+
     if os.getenv(QC_CONFIG_ENV):
         return Path(os.environ[QC_CONFIG_ENV])
+
     base = os.getenv("METADATA_PATH")
+
     if not base:
-        raise EnvironmentError(f"neither {QC_CONFIG_ENV} nor METADATA_PATH is set (see .env)")
+        raise EnvironmentError(
+            f"neither {QC_CONFIG_ENV} nor METADATA_PATH is set (see .env)"
+        )
+
     return Path(base) / "qc_config.csv"
 
 
 def _num(row: dict, col: str) -> float | None:
     v = row.get(col)
+
     if v is None or (isinstance(v, str) and not v.strip()):
         return None
+
     v = float(v)
+
     return None if np.isnan(v) else v
 
 
 def _pair(row: dict, lo: str, hi: str, what: str) -> tuple[float, float] | None:
     a, b = _num(row, lo), _num(row, hi)
+
     if a is None and b is None:
         return None
+
     if a is None or b is None or a > b:
         raise ValueError(f"{what}: invalid limits {lo}={a} {hi}={b}")
+
     return a, b
 
 
@@ -175,41 +203,72 @@ def load_qc_config(path: str | Path, config_id: int) -> QcConfig:
     path = Path(path)
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     rows = df[df["config_id"].str.strip() == str(int(config_id))]
+
     if rows.empty:
         raise ValueError(f"qc config_id {config_id} not found in {path}")
+
     version = hashlib.sha1(rows.to_csv(index=False).encode()).hexdigest()[:8]
 
     thresholds: dict[str, Thresholds] = {}
     position = None
+
     for row in rows.to_dict("records"):
         if str(row.get("enable_checks", "0")).strip() not in ("1", "1.0"):
             continue
+
         code = row["parameter"].strip()
+
         if code == "WATCH_CIRCLE":
-            vals = {c: _num(row, c) for c in ("watch_circle_mainline_factor", "watch_circle_catenary_m",
-                                               "watch_circle_error_m", "watch_circle_fail_factor")}
+            vals = {
+                c: _num(row, c)
+                for c in (
+                    "watch_circle_mainline_factor",
+                    "watch_circle_catenary_m",
+                    "watch_circle_error_m",
+                    "watch_circle_fail_factor",
+                )
+            }
             missing = [c for c, v in vals.items() if v is None]
+
             if missing:
-                raise ValueError(f"{path.name} config {config_id} WATCH_CIRCLE: missing {missing}")
-            use_sr = str(row.get("watch_circle_use_search_rad", "1")).strip() not in ("0", "0.0")
+                raise ValueError(
+                    f"{path.name} config {config_id} WATCH_CIRCLE: missing {missing}"
+                )
+
+            use_sr = str(row.get("watch_circle_use_search_rad", "1")).strip() not in (
+                "0",
+                "0.0",
+            )
             position = PositionThresholds(*vals.values(), use_search_rad=use_sr)
             continue
+
         try:
             var = V.from_aodn(code)
         except KeyError as e:
             raise ValueError(f"{path.name} config {config_id}: {e}") from None
+
         matlab = str(row.get("parameter_matlab", "")).strip()
+
         if matlab and var.matlab and matlab != var.matlab:
-            raise ValueError(f"{path.name} config {config_id}: {code} parameter_matlab={matlab!r}, "
-                             f"expected {var.matlab!r}")
+            raise ValueError(
+                f"{path.name} config {config_id}: {code} parameter_matlab={matlab!r}, "
+                f"expected {var.matlab!r}"
+            )
+
         what = f"{path.name} config {config_id} {code}"
         fail = _pair(row, "gross_range_fail_min", "gross_range_fail_max", what)
+
         if fail is None:
-            raise ValueError(f"{what}: gross_range_fail_min/max are required for enabled parameters")
+            raise ValueError(
+                f"{what}: gross_range_fail_min/max are required for enabled parameters"
+            )
+
         thresholds[var.name] = Thresholds(
             variable=var.name,
             gross_range_fail=fail,
-            gross_range_suspect=_pair(row, "gross_range_suspect_min", "gross_range_suspect_max", what),
+            gross_range_suspect=_pair(
+                row, "gross_range_suspect_min", "gross_range_suspect_max", what
+            ),
             rate_of_change=_num(row, "rate_of_change_threshold"),
             spike_fail=_num(row, "spike_test_roc"),
             spike_suspect=_num(row, "spike_test_suspect"),
@@ -220,12 +279,14 @@ def load_qc_config(path: str | Path, config_id: int) -> QcConfig:
             flat_line_tol=_num(row, "flat_line_tol_nrt"),
             fails_row=str(row.get("gross_range_fails_row", "")).strip() in ("1", "1.0"),
         )
+
     return QcConfig(int(config_id), version, thresholds, str(path), position)
 
 
 # =============================================================================
 # helpers
 # =============================================================================
+
 
 def _wrap(d: np.ndarray) -> np.ndarray:
     """Angle differences (deg) -> [-180, 180)."""
@@ -242,72 +303,114 @@ def _hours(ns: np.ndarray) -> np.ndarray:
 
 def max_gap_ns(times_ns: np.ndarray) -> float | None:
     """GAP_FACTOR x the median interval of the series (None if < 2 points)."""
+
     if len(times_ns) < 2:
         return None
+
     return GAP_FACTOR * float(np.median(np.diff(times_ns)))
 
 
 # Every test takes the *valid* points only (no NaN), sorted by time, and returns one flag per point.
 
-def gross_range(x: np.ndarray, fail: tuple[float, float], suspect: tuple[float, float] | None,
-                fail_flag: int) -> np.ndarray:
+
+def gross_range(
+    x: np.ndarray,
+    fail: tuple[float, float],
+    suspect: tuple[float, float] | None,
+    fail_flag: int,
+) -> np.ndarray:
     flags = np.full(len(x), PASS, dtype=int)
+
     if suspect is not None:
         flags[(x < suspect[0]) | (x > suspect[1])] = SUSPECT
+
     flags[(x < fail[0]) | (x > fail[1])] = fail_flag
+
     return flags
 
 
-def rate_of_change(x: np.ndarray, t: np.ndarray, threshold: float | None, circular: bool,
-                   flag: int, max_gap: float | None) -> np.ndarray:
+def rate_of_change(
+    x: np.ndarray,
+    t: np.ndarray,
+    threshold: float | None,
+    circular: bool,
+    flag: int,
+    max_gap: float | None,
+) -> np.ndarray:
     flags = np.full(len(x), NOT_EVALUATED, dtype=int)
+
     if threshold is None or len(x) < 2 or max_gap is None:
         return flags
+
     step = np.abs(_diff(x[1:], x[:-1], circular))
     close = np.diff(t) <= max_gap
     flags[1:] = np.where(close, np.where(step > threshold, flag, PASS), NOT_EVALUATED)
+
     return flags
 
 
-def spike(x: np.ndarray, t: np.ndarray, fail: float | None, suspect: float | None, circular: bool,
-          max_gap: float | None) -> np.ndarray:
+def spike(
+    x: np.ndarray,
+    t: np.ndarray,
+    fail: float | None,
+    suspect: float | None,
+    circular: bool,
+    max_gap: float | None,
+) -> np.ndarray:
     """QARTOD spike (T&S manual v2): point n-1 against its neighbours n-2 and n,
     SPK = |x(n-1) - (x(n) + x(n-2)) / 2| - |(x(n) - x(n-2)) / 2|
-    (the second term keeps a steady trend and the neighbours of a spike from being flagged)."""
+    (the second term keeps a steady trend and the neighbours of a spike from being flagged).
+    """
     flags = np.full(len(x), NOT_EVALUATED, dtype=int)
+
     if (fail is None and suspect is None) or len(x) < 3 or max_gap is None:
         return flags
-    a = _diff(x[1:-1], x[:-2], circular)     # x(n-1) - x(n-2)
-    b = _diff(x[2:], x[:-2], circular)       # x(n)   - x(n-2)
+
+    a = _diff(x[1:-1], x[:-2], circular)  # x(n-1) - x(n-2)
+    b = _diff(x[2:], x[:-2], circular)  # x(n)   - x(n-2)
     spk = np.abs(_wrap(a - b / 2) if circular else a - b / 2) - np.abs(b / 2)
     close = (np.diff(t)[:-1] <= max_gap) & (np.diff(t)[1:] <= max_gap)
     mid = np.full(len(spk), PASS, dtype=int)
+
     if suspect is not None:
         mid[spk > suspect] = SUSPECT
+
     if fail is not None:
         mid[spk > fail] = FAIL
+
     flags[1:-1] = np.where(close, mid, NOT_EVALUATED)
+
     return flags
 
 
-def mean_std(x: np.ndarray, t: np.ndarray, n_std: float | None, window_h: float | None,
-             circular: bool) -> np.ndarray:
+def mean_std(
+    x: np.ndarray,
+    t: np.ndarray,
+    n_std: float | None,
+    window_h: float | None,
+    circular: bool,
+) -> np.ndarray:
     """Each point against mean +- n_std * std of the points in [t - window, t)."""
     flags = np.full(len(x), NOT_EVALUATED, dtype=int)
+
     if n_std is None or not window_h or len(x) < MEAN_STD_MIN_POINTS + 1:
         return flags
+
     window = window_h * 3.6e12
     start = np.searchsorted(t, t - window, side="left")
-    count = np.arange(len(x)) - start                       # points before i in the window
+    count = np.arange(len(x)) - start  # points before i in the window
     median_dt = float(np.median(np.diff(t)))
     expected = window / median_dt if median_dt > 0 else np.inf
-    enough = (count >= MEAN_STD_MIN_POINTS) & (count >= MEAN_STD_MIN_COVERAGE * expected)
+    enough = (count >= MEAN_STD_MIN_POINTS) & (
+        count >= MEAN_STD_MIN_COVERAGE * expected
+    )
 
     def windowed_sum(v):
         c = np.concatenate([[0.0], np.cumsum(v)])
-        return c[np.arange(len(x))] - c[start]               # sum over [start, i)
+        return c[np.arange(len(x))] - c[start]  # sum over [start, i)
 
     n = np.maximum(count, 1).astype(float)
+
     if circular:
         rad = np.deg2rad(x)
         s, c = windowed_sum(np.sin(rad)) / n, windowed_sum(np.cos(rad)) / n
@@ -318,32 +421,49 @@ def mean_std(x: np.ndarray, t: np.ndarray, n_std: float | None, window_h: float 
     else:
         s1, s2 = windowed_sum(x), windowed_sum(x * x)
         mean = s1 / n
-        var = np.maximum(s2 - n * mean * mean, 0.0) / np.maximum(n - 1, 1)   # ddof = 1
+        var = np.maximum(s2 - n * mean * mean, 0.0) / np.maximum(n - 1, 1)  # ddof = 1
         std = np.sqrt(var)
         dev = np.abs(x - mean)
+
     flags[enough] = np.where(dev[enough] > n_std * std[enough], SUSPECT, PASS)
+
     return flags
 
 
-def flat_line(x: np.ndarray, t: np.ndarray, suspect_h: float | None, fail_h: float | None,
-              tol: float | None) -> np.ndarray:
+def flat_line(
+    x: np.ndarray,
+    t: np.ndarray,
+    suspect_h: float | None,
+    fail_h: float | None,
+    tol: float | None,
+) -> np.ndarray:
     """How long the value has stayed within ``tol`` of the current one (consecutive points)."""
     flags = np.full(len(x), NOT_EVALUATED, dtype=int)
+
     if tol is None or (suspect_h is None and fail_h is None) or len(x) < 2:
         return flags
+
     eps = tol - FLOAT_MARGIN
+
     for i in range(1, len(x)):
         j = i
+
         while j > 0 and abs(x[i] - x[j - 1]) < eps:
             j -= 1
+
         flat_h = _hours(t[i] - t[j])
         f = PASS
+
         if suspect_h is not None and flat_h >= suspect_h:
             f = SUSPECT
+
         if fail_h is not None and flat_h >= fail_h:
             f = FAIL
+
         flags[i] = f
+
     flags[0] = NOT_EVALUATED
+
     return flags
 
 
@@ -356,6 +476,7 @@ _FLAG_OF = np.array([_BY_SEVERITY[s] for s in range(len(_BY_SEVERITY))], dtype=i
 def worst(flag_arrays: list[np.ndarray]) -> np.ndarray:
     """Combine flags: 4 > 3 > 1 > 2 > 9."""
     stacked = np.stack([np.asarray(f, dtype=int) for f in flag_arrays])
+
     return _FLAG_OF[np.max(_SEV_OF[stacked], axis=0)]
 
 
@@ -363,9 +484,11 @@ def worst(flag_arrays: list[np.ndarray]) -> np.ndarray:
 # run
 # =============================================================================
 
+
 def _gross_range_fail_flag(var: V.Variable, th: Thresholds) -> int:
-    if var.group in V.WAVE_GROUPS:                  # waves test 19: row-failing parameters 4, others 3
+    if var.group in V.WAVE_GROUPS:  # waves test 19: row-failing parameters 4, others 3
         return FAIL if th.fails_row else SUSPECT
+
     return FAIL
 
 
@@ -378,54 +501,88 @@ def qc_variable(values, times, th: Thresholds) -> dict[str, np.ndarray]:
     var = V.get(th.variable)
     x_all = pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype=float)
     x_all[x_all == FILL_VALUE] = np.nan
-    t_all = pd.to_datetime(pd.Series(times), utc=True).to_numpy(dtype="datetime64[ns]").astype("int64")
+    t_all = (
+        pd.to_datetime(pd.Series(times), utc=True)
+        .to_numpy(dtype="datetime64[ns]")
+        .astype("int64")
+    )
     valid = ~np.isnan(x_all)
     x, t = x_all[valid], t_all[valid]
     gap = max_gap_ns(t)
 
     per_test = {
-        "gross_range": gross_range(x, th.gross_range_fail, th.gross_range_suspect, _gross_range_fail_flag(var, th)),
-        "rate_of_change": rate_of_change(x, t, th.rate_of_change, var.circular, _rate_of_change_flag(var), gap),
+        "gross_range": gross_range(
+            x,
+            th.gross_range_fail,
+            th.gross_range_suspect,
+            _gross_range_fail_flag(var, th),
+        ),
+        "rate_of_change": rate_of_change(
+            x, t, th.rate_of_change, var.circular, _rate_of_change_flag(var), gap
+        ),
         "spike": spike(x, t, th.spike_fail, th.spike_suspect, var.circular, gap),
         "mean_std": mean_std(x, t, th.mean_std_n, th.mean_std_window_h, var.circular),
-        "flat_line": flat_line(x, t, th.flat_line_suspect_h, th.flat_line_fail_h, th.flat_line_tol),
+        "flat_line": flat_line(
+            x, t, th.flat_line_suspect_h, th.flat_line_fail_h, th.flat_line_tol
+        ),
     }
     out = {}
+
     for name, f in per_test.items():
         full = np.full(len(x_all), MISSING, dtype=int)
         full[valid] = f
         out[name] = full
+
     out["qc"] = worst([out[n] for n in TESTS])
     out["qc"][~valid] = MISSING
+
     return out
 
 
 Deployment = tuple  # (DeployLat, DeployLon, DeployDepth, search_rad); depth 0 = drifter
 
 
-def position_test(lat, lon, deployment: Deployment, p: PositionThresholds) -> np.ndarray:
+def position_test(
+    lat, lon, deployment: Deployment, p: PositionThresholds
+) -> np.ndarray:
     """Watch-circle flags for positions (deg) against the site's deployment."""
     from pyproj import Geod
+
     lat = pd.to_numeric(pd.Series(lat), errors="coerce").to_numpy(dtype=float)
     lon = pd.to_numeric(pd.Series(lon), errors="coerce").to_numpy(dtype=float)
     dlat, dlon, depth, search_rad = (tuple(deployment) + (None,) * 4)[:4]
     flags = np.full(len(lat), NOT_EVALUATED, dtype=int)
     valid = ~(np.isnan(lat) | np.isnan(lon) | (lat == FILL_VALUE) | (lon == FILL_VALUE))
     radius = p.circle_m(depth, search_rad)
+
     if radius is None or dlat is None or dlon is None:
         flags[~valid] = MISSING
         return flags
+
     dist = np.full(len(lat), np.nan)
+
     if valid.any():
-        _, _, d = Geod(ellps="WGS84").inv(np.full(valid.sum(), dlon), np.full(valid.sum(), dlat), lon[valid], lat[valid])
+        _, _, d = Geod(ellps="WGS84").inv(
+            np.full(valid.sum(), dlon),
+            np.full(valid.sum(), dlat),
+            lon[valid],
+            lat[valid],
+        )
         dist[valid] = d
-    flags[valid] = np.where(dist[valid] > p.fail_factor * radius, FAIL,
-                            np.where(dist[valid] > radius, SUSPECT, PASS))
+
+    flags[valid] = np.where(
+        dist[valid] > p.fail_factor * radius,
+        FAIL,
+        np.where(dist[valid] > radius, SUSPECT, PASS),
+    )
     flags[~valid] = MISSING
+
     return flags
 
 
-def run_qc(table: pd.DataFrame, config: QcConfig, deployment: Deployment | None = None) -> pd.DataFrame:
+def run_qc(
+    table: pd.DataFrame, config: QcConfig, deployment: Deployment | None = None
+) -> pd.DataFrame:
     """QC one series table (``time`` + internal variable columns, one row per time).
 
     Returns ``time`` + ``<group>_qc`` summaries (+ ``bulk_waves_qc`` with sea/swell) + per
@@ -439,14 +596,27 @@ def run_qc(table: pd.DataFrame, config: QcConfig, deployment: Deployment | None 
     table = table.sort_values("time", kind="stable").reset_index(drop=True)
     enabled = [v for v in config.thresholds if v in table.columns]
     out = pd.DataFrame({"time": table["time"]})
-    if (config.position is not None and deployment is not None and "lat" in table and "lon" in table
-            and deployment[2] != 0):
-        out["position_qc"] = position_test(table["lat"], table["lon"], deployment, config.position)
+
+    if (
+        config.position is not None
+        and deployment is not None
+        and "lat" in table
+        and "lon" in table
+        and deployment[2] != 0
+    ):
+        out["position_qc"] = position_test(
+            table["lat"], table["lon"], deployment, config.position
+        )
+
     if not enabled:
         return out
-    results = {v: qc_variable(table[v], table["time"], config.thresholds[v]) for v in enabled}
+
+    results = {
+        v: qc_variable(table[v], table["time"], config.thresholds[v]) for v in enabled
+    }
 
     groups: dict[str, list[str]] = {}
+
     for v in enabled:
         groups.setdefault(V.get(v).group, []).append(v)
 
@@ -454,39 +624,63 @@ def run_qc(table: pd.DataFrame, config: QcConfig, deployment: Deployment | None 
     # fails every enabled parameter of its group
     for members in groups.values():
         row_failers = [v for v in members if config.thresholds[v].fails_row]
+
         if not row_failers:
             continue
-        row_fail = np.any([results[v]["gross_range"] == FAIL for v in row_failers], axis=0)
+
+        row_fail = np.any(
+            [results[v]["gross_range"] == FAIL for v in row_failers], axis=0
+        )
+
         for v in members:
             r = results[v]
-            r["gross_range"] = np.where(row_fail & (r["gross_range"] != MISSING), FAIL, r["gross_range"])
-            r["qc"] = np.where(r["qc"] == MISSING, MISSING, worst([r["qc"], r["gross_range"]]))
+            r["gross_range"] = np.where(
+                row_fail & (r["gross_range"] != MISSING), FAIL, r["gross_range"]
+            )
+            r["qc"] = np.where(
+                r["qc"] == MISSING, MISSING, worst([r["qc"], r["gross_range"]])
+            )
 
     for group, members in groups.items():
         flags = [results[v]["qc"] for v in members]
         summary = worst(flags)
+
         if group in V.WAVE_GROUPS:
-            summary = np.where(np.any([f == MISSING for f in flags], axis=0), FAIL, summary)
+            summary = np.where(
+                np.any([f == MISSING for f in flags], axis=0), FAIL, summary
+            )
         else:
-            summary = np.where(np.all([f == MISSING for f in flags], axis=0), MISSING, summary)
+            summary = np.where(
+                np.all([f == MISSING for f in flags], axis=0), MISSING, summary
+            )
+
         out[f"{group}_qc"] = summary
 
     # a failed bulk record fails its sea / swell partitions (4 only)
     partition_groups = [g for g in (V.SEA, V.SWELL) if f"{g}_qc" in out]
+
     if partition_groups:
         if "bulk_waves_qc" in table:
-            bulk = pd.to_numeric(table["bulk_waves_qc"], errors="coerce").to_numpy(dtype=float)
+            bulk = pd.to_numeric(table["bulk_waves_qc"], errors="coerce").to_numpy(
+                dtype=float
+            )
         elif f"{V.WAVES}_qc" in out:
             bulk = out[f"{V.WAVES}_qc"].to_numpy(dtype=float)
         else:
             bulk = None
+
         if bulk is not None:
-            out["bulk_waves_qc"] = pd.array(np.where(np.isnan(bulk), pd.NA, bulk), dtype="Int64")
+            out["bulk_waves_qc"] = pd.array(
+                np.where(np.isnan(bulk), pd.NA, bulk), dtype="Int64"
+            )
+
             for g in partition_groups:
                 out[f"{g}_qc"] = np.where(bulk == FAIL, FAIL, out[f"{g}_qc"])
 
     for v in enabled:
         out[f"{v}_qc"] = results[v]["qc"]
+
         for test in TESTS:
             out[f"{v}_{test}"] = results[v][test]
+
     return out

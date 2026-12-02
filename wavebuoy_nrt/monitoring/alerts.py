@@ -29,8 +29,8 @@ from wavebuoy_nrt.core.mute import MuteState
 
 logger = logging.getLogger(__name__)
 
-HUMIDITY_THRESHOLD = 70.0   # % (alert when >=)
-BATTERY_THRESHOLD = 3.8     # V (alert when <=)
+HUMIDITY_THRESHOLD = 70.0  # % (alert when >=)
+BATTERY_THRESHOLD = 3.8  # V (alert when <=)
 
 _GEOD = Geod(ellps="WGS84")
 
@@ -38,21 +38,28 @@ _GEOD = Geod(ellps="WGS84")
 def matlab_num2str(x: float, precision: int | None = None) -> str:
     """MATLAB ``num2str(x)`` / ``num2str(x, precision)`` for a real scalar."""
     x = float(x)
+
     if precision is not None:
         return f"%.{precision}g" % x
+
     if math.isnan(x):
         return "NaN"
+
     if math.isinf(x):
         return "Inf" if x > 0 else "-Inf"
+
     if x.is_integer():
         return "%d" % x
+
     digits = max(math.floor(math.log10(abs(x))) + 5, 5)
+
     return f"%.{digits}g" % x
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Geodesic distance on the WGS84 ellipsoid (MATLAB distance(..., wgs84Ellipsoid))."""
     _, _, dist = _GEOD.inv(lon1, lat1, lon2, lat2)
+
     return float(dist)
 
 
@@ -67,14 +74,17 @@ class AlertResult:
 @dataclass
 class AlertOutcome:
     """What the alert step of one site did, for the status line."""
-    newest_time: object = None              # newest data time used for the time-gap alert
+
+    newest_time: object = None  # newest data time used for the time-gap alert
     notes: list[str] = field(default_factory=list)
     failed: bool = False
 
     def run(self, log, fn, *args) -> None:
         """Call an alert function; record triggered alerts; an exception is logged, not raised."""
+
         try:
             res = fn(*args)
+
             for r in (res if isinstance(res, list) else [res]):
                 if r.triggered:
                     self.notes.append(f"{r.kind}({r.detail}; sent {len(r.sent_to)})")
@@ -90,64 +100,103 @@ class AlertOutcome:
 def _send_each(site: Site, subject: str, body: str) -> list[str]:
     """MATLAB sends one email per recipient; failures propagate to the caller."""
     sent = []
+
     for address in site.alert_recipients:
         send_email([address], subject, body)
         sent.append(address)
+
     return sent
 
 
-def time_gap_alert(site: Site, last_data_time: datetime, now_utc: datetime, send: bool = True) -> AlertResult:
+def time_gap_alert(
+    site: Site, last_data_time: datetime, now_utc: datetime, send: bool = True
+) -> AlertResult:
     """Alert when the latest data is older than ``time_cutoff`` hours."""
     dt_hours = (now_utc - last_data_time).total_seconds() / 3600
+
     if dt_hours <= site.time_cutoff:
         return AlertResult("time_gap", False, [], f"last data {dt_hours:.2f} h ago")
+
     subject = f"{site.name} buoy data >{matlab_num2str(site.time_cutoff)} hrs old"
     body = f"{site.name} buoy data last reported {matlab_num2str(dt_hours)}  hrs ago"
     sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
+
     return AlertResult("time_gap", True, sent, f"last data {dt_hours:.2f} h ago")
 
 
 def radius_alert(site: Site, lat: float, lon: float, send: bool = True) -> AlertResult:
     """Alert when the latest position is further than ``search_rad`` metres from deployment."""
     dist = distance_m(site.deploy_lat, site.deploy_lon, lat, lon)
+
     if dist <= site.search_rad:
         return AlertResult("radius", False, [], f"{dist:.1f} m from deployment")
+
     subject = f"{site.name} buoy out of radius"
-    body = (f"{site.name} buoy is {matlab_num2str(dist)} m from deployment location. "
-            f"Current position is Lat={matlab_num2str(lat, 9)} Long={matlab_num2str(lon, 9)}.")
+    body = (
+        f"{site.name} buoy is {matlab_num2str(dist)} m from deployment location. "
+        f"Current position is Lat={matlab_num2str(lat, 9)} Long={matlab_num2str(lon, 9)}."
+    )
     sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
+
     return AlertResult("radius", True, sent, f"{dist:.1f} m from deployment")
 
 
-def system_alerts(site: Site, humidity: float | None, battery_voltage: float | None, reported_at: str,
-                  state: MuteState, now_utc: datetime, send: bool = True) -> list[AlertResult]:
+def system_alerts(
+    site: Site,
+    humidity: float | None,
+    battery_voltage: float | None,
+    reported_at: str,
+    state: MuteState,
+    now_utc: datetime,
+    send: bool = True,
+) -> list[AlertResult]:
     """Humidity / battery alerts under the three-emails-then-mute rule."""
     checks = []
-    if humidity is not None and not math.isnan(humidity) and humidity >= HUMIDITY_THRESHOLD:
-        checks.append((
-            "humidity",
-            f"{site.name} buoy internal humidity ≥{matlab_num2str(HUMIDITY_THRESHOLD)}%",
-            f"{site.name} buoy internal humidity is {matlab_num2str(humidity)}% (last reported {reported_at} UTC).",
-        ))
-    if battery_voltage is not None and not math.isnan(battery_voltage) and battery_voltage <= BATTERY_THRESHOLD:
-        checks.append((
-            "battery",
-            f"{site.name} buoy battery voltage ≤{matlab_num2str(BATTERY_THRESHOLD)} V",
-            f"{site.name} buoy battery voltage is {matlab_num2str(battery_voltage)} V (last reported {reported_at} UTC).",
-        ))
+
+    if (
+        humidity is not None
+        and not math.isnan(humidity)
+        and humidity >= HUMIDITY_THRESHOLD
+    ):
+        checks.append(
+            (
+                "humidity",
+                f"{site.name} buoy internal humidity ≥{matlab_num2str(HUMIDITY_THRESHOLD)}%",
+                f"{site.name} buoy internal humidity is {matlab_num2str(humidity)}% (last reported {reported_at} UTC).",
+            )
+        )
+
+    if (
+        battery_voltage is not None
+        and not math.isnan(battery_voltage)
+        and battery_voltage <= BATTERY_THRESHOLD
+    ):
+        checks.append(
+            (
+                "battery",
+                f"{site.name} buoy battery voltage ≤{matlab_num2str(BATTERY_THRESHOLD)} V",
+                f"{site.name} buoy battery voltage is {matlab_num2str(battery_voltage)} V (last reported {reported_at} UTC).",
+            )
+        )
 
     results = []
+
     for kind, subject, body in checks:
         key = f"{site.name}|{kind}"
+
         if not state.should_send(key, now_utc):
             results.append(AlertResult(kind, True, [], "muted (3-email rule)"))
             continue
+
         sent = []
+
         if send and site.alerts_enabled:
             sent = _send_each(site, subject, body)
             muted = state.record_sent(key, now_utc)
             detail = "sent; now muted for 7 days" if muted else "sent"
         else:
             detail = "not sent (send_alert_emails=0)" if send else "not sent (dry run)"
+
         results.append(AlertResult(kind, True, sent, detail))
+
     return results

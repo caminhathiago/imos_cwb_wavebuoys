@@ -38,8 +38,10 @@ load_dotenv()
 
 def _state_storage(local_root: Path | None) -> AusWavesStorage:
     """Storage for the ops mute state: S3 + local backup; local only if S3 is unavailable."""
+
     try:
         from wavebuoy_nrt.aws.s3 import AusWavesS3
+
         return AusWavesStorage(s3=AusWavesS3(), local_root=local_root)
     except Exception:
         return AusWavesStorage(s3=None, local_root=local_root)
@@ -50,29 +52,39 @@ def ops_recipients() -> list[str]:
 
 
 def _issue_line(i: Issue) -> str:
-    return f"{i.time} | {i.level:<8} | {i.site} | {i.stage} | {i.error_type} | {i.message}"
+    return (
+        f"{i.time} | {i.level:<8} | {i.site} | {i.stage} | {i.error_type} | {i.message}"
+    )
 
 
-def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, send: bool = True) -> str:
+def report_issues(
+    run: RunLog, exit_code: int, local_root: Path | None = None, send: bool = True
+) -> str:
     """Email unmuted issues; returns a one-line outcome for the console."""
     issues = run.issues
+
     if not issues:
         return "no issues to report"
 
     state = MuteState(_state_storage(local_root), paths.ops_state_relpath(run.script))
     now = now_local()
     by_key: dict[str, list[Issue]] = {}
+
     for i in issues:
         by_key.setdefault(i.key, []).append(i)
+
     to_send = {k: v for k, v in by_key.items() if state.should_send(k, now)}
     muted = len(by_key) - len(to_send)
+
     if not to_send:
         return f"{len(by_key)} issue(s), all muted (3-email rule) -> no email"
 
     levels = Counter(i.level for v in to_send.values() for i in v)
-    subject = (f"[AusWaves] {run.script}: "
-               f"{levels.get('CRITICAL', 0) + levels.get('ERROR', 0)} error(s), {levels.get('WARNING', 0)} warning(s)"
-               f" | exit {exit_code} | {socket.gethostname()}")
+    subject = (
+        f"[AusWaves] {run.script}: "
+        f"{levels.get('CRITICAL', 0) + levels.get('ERROR', 0)} error(s), {levels.get('WARNING', 0)} warning(s)"
+        f" | exit {exit_code} | {socket.gethostname()}"
+    )
     lines = [
         f"script:    {run.script}",
         f"host:      {socket.gethostname()}",
@@ -83,29 +95,55 @@ def report_issues(run: RunLog, exit_code: int, local_root: Path | None = None, s
         "",
         "Issues:",
     ]
-    for n, (key, items) in enumerate(to_send.items()):   # '- ' + blank line between: readable on a phone
+
+    # '- ' + blank line between: readable on a phone
+    for n, (key, items) in enumerate(to_send.items()):
         if n:
             lines.append("")
-        lines.append("- " + _issue_line(items[0]) + (f"  (x{len(items)})" if len(items) > 1 else ""))
+
+        lines.append(
+            "- "
+            + _issue_line(items[0])
+            + (f"  (x{len(items)})" if len(items) > 1 else "")
+        )
+
     if muted:
-        lines += ["", f"{muted} further issue(s) not listed: muted after 3 emails (7 days)."]
+        lines += [
+            "",
+            f"{muted} further issue(s) not listed: muted after 3 emails (7 days).",
+        ]
+
     lines += ["", "Each issue is emailed at most 3 times, then muted for 7 days."]
 
     if not send:
         return f"{len(to_send)} issue(s) would be emailed (sending disabled)"
+
     recipients = ops_recipients()
+
     if not recipients:
         return "AUSWAVES_OPS_EMAILS is not set -> no email"
+
     send_email(recipients, subject, "\n".join(lines), attachments=[run.summary_path])
     newly_muted = [k for k in to_send if state.record_sent(k, now)]
     saved = state.save()
-    return f"emailed {len(to_send)} issue(s) to {', '.join(recipients)}" + (
-        f"; muted now: {len(newly_muted)}" if newly_muted else "") + (
-        "" if saved.ok else f"; mute state not fully saved: {'; '.join(saved.errors)}")
+
+    return (
+        f"emailed {len(to_send)} issue(s) to {', '.join(recipients)}"
+        + (f"; muted now: {len(newly_muted)}" if newly_muted else "")
+        + (
+            ""
+            if saved.ok
+            else f"; mute state not fully saved: {'; '.join(saved.errors)}"
+        )
+    )
 
 
-def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None,
-                    site_status: dict[str, tuple[str, str]] | None = None) -> Path:
+def write_heartbeat(
+    script: str,
+    exit_code: int,
+    local_root: Path | None = None,
+    site_status: dict[str, tuple[str, str]] | None = None,
+) -> Path:
     """Last-run record: read by the watchdog (staleness) and by auswaves-alerts
     (did the script that feeds a site succeed this hour?)."""
     path = paths.heartbeat_path(script, local_root)
@@ -121,12 +159,14 @@ def write_heartbeat(script: str, exit_code: int, local_root: Path | None = None,
         "run_id": os.getenv("AUSWAVES_RUN_ID"),
     }
     atomic_write_bytes(path, json.dumps(payload, indent=2).encode("utf-8"))
+
     return path
 
 
 def read_heartbeat(script: str, local_root: Path | None = None) -> dict | None:
     """The last heartbeat of ``script`` (None if it never ran or the file is unreadable)."""
     path = paths.heartbeat_path(script, local_root)
+
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -144,33 +184,48 @@ class SiteContext:
     def at(self, stage: str):
         """Enter ``stage`` and return a logger bound to site + stage."""
         self.stage = stage
+
         return self.run.site(self.site).stage(stage)
 
 
-def for_each_site(run: RunLog, sites: list, process: Callable[[object, SiteContext], None]) -> None:
+def for_each_site(
+    run: RunLog, sites: list, process: Callable[[object, SiteContext], None]
+) -> None:
     """Run ``process(site, ctx)`` per site; an exception marks that site ERROR and moves on.
 
     ``process`` is responsible for calling ``run.set_site_status`` on success.
     """
+
     for site in sites:
         ctx = SiteContext(run, site.name)
+
         try:
             process(site, ctx)
         except Exception as e:
-            run.site(site.name).stage(ctx.stage).error(f"{type(e).__name__}: {e}", exc_info=True)
-            run.set_site_status(site.name, "ERROR", f"stage={ctx.stage}  {type(e).__name__}: {e}")
+            run.site(site.name).stage(ctx.stage).error(
+                f"{type(e).__name__}: {e}", exc_info=True
+            )
+            run.set_site_status(
+                site.name, "ERROR", f"stage={ctx.stage}  {type(e).__name__}: {e}"
+            )
 
 
-def run_script(script: str, main: Callable[[RunLog], None], local_root: Path | None = None,
-               send_emails: bool = True) -> int:
+def run_script(
+    script: str,
+    main: Callable[[RunLog], None],
+    local_root: Path | None = None,
+    send_emails: bool = True,
+) -> int:
     """Run ``main(run)`` with logging, ops email and heartbeat. Returns the exit code."""
     run = RunLog(script, local_root=local_root)
+
     try:
         main(run)
     except KeyboardInterrupt as e:
         run.mark_fatal(e)
     except Exception as e:
         run.mark_fatal(e)
+
     exit_code = run.finish()
 
     try:
@@ -179,10 +234,12 @@ def run_script(script: str, main: Callable[[RunLog], None], local_root: Path | N
         print("[ops] failed to send the ops email:", file=sys.stderr)
         traceback.print_exc()
         exit_code = max(exit_code, 1)
+
     try:
         write_heartbeat(script, exit_code, local_root, run.site_status)
     except Exception:
         print("[ops] failed to write the heartbeat:", file=sys.stderr)
         traceback.print_exc()
         exit_code = max(exit_code, 1)
+
     return exit_code

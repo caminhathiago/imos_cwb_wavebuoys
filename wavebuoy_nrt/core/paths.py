@@ -48,8 +48,10 @@ PROCESSING_SOURCES = ("hdr", "embedded")
 
 def _require_env(name: str) -> str:
     value = os.getenv(name)
+
     if not value:
         raise EnvironmentError(f"Environment variable {name} is not set (see .env)")
+
     return value
 
 
@@ -68,15 +70,22 @@ def get_local_root(local_base: str | os.PathLike | None = None) -> Path:
 
     ``local_base`` overrides the env variable (e.g. a scratch folder for dry runs).
     """
-    base = Path(local_base) if local_base is not None else Path(_require_env(LOCAL_BASE_ENV))
+    base = (
+        Path(local_base)
+        if local_base is not None
+        else Path(_require_env(LOCAL_BASE_ENV))
+    )
+
     return base / get_root_name()
 
 
 def region_from_web_path(web_path: str) -> str:
     """'E:\\auswaves\\wawaves' -> 'wawaves' (region folder used in S3 and locally)."""
     name = PureWindowsPath(str(web_path).strip()).name
+
     if not name:
         raise ValueError(f"Unable to derive region folder from web_path={web_path!r}")
+
     return name
 
 
@@ -97,6 +106,7 @@ def _daily_file(site: str, d: date) -> str:
 # relative paths (shared by S3 and local)
 # ---------------------------------------------------------------------------
 
+
 def text_archive_dir(region: str, site: str) -> str:
     return f"{region}/{site}/{TEXT_ARCHIVE}/"
 
@@ -106,12 +116,17 @@ def text_archive_relpath(region: str, site: str, d: date | datetime) -> str:
     return f"{text_archive_dir(region, site)}{d:%Y}/{d:%m}/{_daily_file(site, d)}"
 
 
-def raw_dir(region: str, site: str, stream: str, processing_source: str | None = None) -> str:
+def raw_dir(
+    region: str, site: str, stream: str, processing_source: str | None = None
+) -> str:
     parts = [region, site, RAW_DATA, stream]
+
     if processing_source is not None:
         if processing_source not in PROCESSING_SOURCES:
             raise ValueError(f"Unknown processing_source {processing_source!r}")
+
         parts.append(processing_source)
+
     return "/".join(parts) + "/"
 
 
@@ -141,18 +156,32 @@ def mem_plot_dir(region: str, site: str) -> str:
     return f"{region}/{site}/{MEM_PLOT}/"
 
 
-DATAWELL_QC_FOLDERS = {"0xF25": "waves", "0xF82": "sst"}   # 0xF80 position_qc is in the waves files
+# 0xF80 position_qc is in the waves files
+DATAWELL_QC_FOLDERS = {
+    "0xF25": "waves",
+    "0xF82": "sst",
+}
 
 
-def qc_dir(region: str, site: str, stream: str, processing_source: str | None = None) -> str:
+def qc_dir(
+    region: str, site: str, stream: str, processing_source: str | None = None
+) -> str:
     """QC flags: <region>/<site>/qc/<stream>/[<hdr|embedded>/] (Sofar, OMC: as raw_data);
     Datawell streams by variable: 0xF25 -> qc/waves/, 0xF82 -> qc/sst/."""
     folder = DATAWELL_QC_FOLDERS.get(stream, stream)
-    return raw_dir(region, site, folder, processing_source).replace(f"/{RAW_DATA}/", f"/{QC}/", 1)
+
+    return raw_dir(region, site, folder, processing_source).replace(
+        f"/{RAW_DATA}/", f"/{QC}/", 1
+    )
 
 
-def qc_relpath(region: str, site: str, stream: str, d: date | datetime,
-               processing_source: str | None = None) -> str:
+def qc_relpath(
+    region: str,
+    site: str,
+    stream: str,
+    d: date | datetime,
+    processing_source: str | None = None,
+) -> str:
     d = _day(d)
     return f"{qc_dir(region, site, stream, processing_source)}{d:%Y}/{d:%m}/{_daily_file(site, d)}"
 
@@ -164,12 +193,14 @@ def buoys_csv_relpath(region: str, website_filename: str) -> str:
 def date_from_daily_name(relpath_or_key: str) -> date:
     """'.../Hillarys_20261124.csv' -> date(2026, 11, 24)."""
     stem = PurePosixPath(relpath_or_key).stem
+
     return datetime.strptime(stem.rsplit("_", 1)[-1], "%Y%m%d").date()
 
 
 # ---------------------------------------------------------------------------
 # outlet resolution
 # ---------------------------------------------------------------------------
+
 
 def s3_key(relpath: str) -> str:
     return get_prefix() + relpath.lstrip("/")
@@ -185,6 +216,7 @@ def local_path(relpath: str, local_root: Path | None = None) -> Path:
 # ---------------------------------------------------------------------------
 
 # State files (S3 first + local backup, read via storage.read_state_bytes):
+
 
 def buoys_state_relpath(region: str, website_filename: str, instrument: str) -> str:
     """<region>/buoys_csv_state/buoys_wa_sofar.csv"""
@@ -206,15 +238,21 @@ def ops_state_relpath(writer: str) -> str:
     return f"{ALERTS_STATE}/ops/ops_{writer}.csv"
 
 
-def buoys_state_path(region: str, website_filename: str, instrument: str, local_root: Path | None = None) -> Path:
-    return local_path(buoys_state_relpath(region, website_filename, instrument), local_root)
+def buoys_state_path(
+    region: str, website_filename: str, instrument: str, local_root: Path | None = None
+) -> Path:
+    return local_path(
+        buoys_state_relpath(region, website_filename, instrument), local_root
+    )
 
 
 def buoys_state_dir(region: str, local_root: Path | None = None) -> Path:
     return local_path(buoys_state_dir_relpath(region), local_root)
 
 
-def alerts_state_path(region: str, instrument: str, local_root: Path | None = None) -> Path:
+def alerts_state_path(
+    region: str, instrument: str, local_root: Path | None = None
+) -> Path:
     return local_path(alerts_state_relpath(region, instrument), local_root)
 
 
@@ -228,4 +266,6 @@ def heartbeat_path(script: str, local_root: Path | None = None) -> Path:
 
 def log_dir(local_now: datetime, local_root: Path | None = None) -> Path:
     """<root>/log_files/YYYY/MM/DD using the (explicit) local date."""
-    return local_path(f"{LOG_FILES}/{local_now:%Y}/{local_now:%m}/{local_now:%d}", local_root)
+    return local_path(
+        f"{LOG_FILES}/{local_now:%Y}/{local_now:%m}/{local_now:%d}", local_root
+    )

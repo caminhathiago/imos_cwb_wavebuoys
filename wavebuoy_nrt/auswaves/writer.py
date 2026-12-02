@@ -75,9 +75,24 @@ INPUT_COLUMNS = [c for c in CANONICAL_COLUMNS if c != "timestamp"]
 # MATLAB rounds these with round(x, 2) before fprintf
 MATLAB_ROUNDED = {"dp", "dpspr", "dm", "dmspr"}
 
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
 
-assert len(HEADER.split(",")) == len(COLUMN_FORMATS), "header/format column count mismatch"
+assert len(HEADER.split(",")) == len(
+    COLUMN_FORMATS
+), "header/format column count mismatch"
 
 
 def matlab_round(x: float, n: int = 2) -> float:
@@ -86,6 +101,7 @@ def matlab_round(x: float, n: int = 2) -> float:
     e.g. 259.275 -> 259.28 (a binary x*100 gives 25927.4999..., which would round down).
     """
     d = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-n), rounding=ROUND_HALF_UP)
+
     return float(d)
 
 
@@ -97,6 +113,7 @@ def matlab_timestamp(ts: pd.Timestamp) -> str:
 def _is_missing(value) -> bool:
     if value is None:
         return True
+
     try:
         return bool(pd.isna(value))
     except (TypeError, ValueError):
@@ -106,26 +123,38 @@ def _is_missing(value) -> bool:
 def _format_value(column: str, fmt: str, value) -> str:
     if fmt == "%s":
         return "" if _is_missing(value) else str(value)
+
     if _is_missing(value) or (isinstance(value, float) and math.isinf(value)):
         value = FILL_VALUE
+
     if fmt == "%d":
         return "%d" % int(round(float(value)))
+
     value = float(value)
+
     if column in MATLAB_ROUNDED and value != FILL_VALUE:
         value = matlab_round(value, 2)
+
     return fmt % value
 
 
 def _prepare(data: pd.DataFrame) -> pd.DataFrame:
     missing = [c for c in ("time", "site", "buoy_id") if c not in data.columns]
+
     if missing:
         raise KeyError(f"canonical data is missing required columns: {missing}")
+
     df = data.copy()
+
     for c in INPUT_COLUMNS:
         if c not in df.columns:
             df[c] = np.nan
+
     df["time"] = pd.to_datetime(df["time"], utc=True)
-    df = df.sort_values("time", kind="stable").drop_duplicates(subset="time", keep="last")
+    df = df.sort_values("time", kind="stable").drop_duplicates(
+        subset="time", keep="last"
+    )
+
     return df
 
 
@@ -133,26 +162,33 @@ def format_rows(data: pd.DataFrame) -> list[tuple[int, str]]:
     """Canonical table -> [(unix_time, formatted line incl. line ending)], sorted by time."""
     df = _prepare(data)
     rows: list[tuple[int, str]] = []
+
     for rec in df.to_dict("records"):
         ts: pd.Timestamp = rec["time"]
         unix = int(ts.timestamp())
         rec = dict(rec, time=unix, timestamp=matlab_timestamp(ts))
         fields = [_format_value(col, fmt, rec.get(col)) for col, fmt in COLUMN_FORMATS]
         rows.append((unix, ",".join(fields) + LINE_END))
+
     return rows
 
 
 def _existing_rows(existing: bytes | str | None) -> dict[int, str]:
     """Existing file lines keyed by unix time; lines are kept byte-for-byte."""
+
     if not existing:
         return {}
+
     text = existing.decode("utf-8") if isinstance(existing, bytes) else existing
     lines = text.splitlines(keepends=True)
     rows: dict[int, str] = {}
+
     for line in lines[1:]:  # skip header
         if not line.strip():
             continue
+
         rows[int(line.split(",", 1)[0])] = line
+
     return rows
 
 
@@ -162,15 +198,20 @@ FLAG_FIELDS = {c: i for i, (c, fmt) in enumerate(COLUMN_FORMATS) if c.startswith
 def update_flag_fields(line: str, flags: dict[str, float]) -> str:
     """Replace only the QF_* fields of an existing line (all other bytes unchanged)."""
     body = line.rstrip("\r\n")
-    end = line[len(body):]
+    end = line[len(body) :]
     fields = body.split(",")
+
     for col, value in flags.items():
         fields[FLAG_FIELDS[col]] = "%d" % int(round(float(value)))
+
     return ",".join(fields) + end
 
 
-def render_daily_csv(new_data: pd.DataFrame, existing: bytes | str | None = None,
-                     flag_updates: dict[int, dict[str, float]] | None = None) -> tuple[bytes, int, int]:
+def render_daily_csv(
+    new_data: pd.DataFrame,
+    existing: bytes | str | None = None,
+    flag_updates: dict[int, dict[str, float]] | None = None,
+) -> tuple[bytes, int, int]:
     """Merge new canonical rows into one day's file content.
 
     Rows already in ``existing`` are kept untouched (same unix time -> existing wins), except
@@ -179,19 +220,25 @@ def render_daily_csv(new_data: pd.DataFrame, existing: bytes | str | None = None
     """
     rows = _existing_rows(existing)
     updated = 0
+
     for unix, flags in (flag_updates or {}).items():
         if unix in rows and flags:
             line = update_flag_fields(rows[unix], flags)
+
             if line != rows[unix]:
                 rows[unix] = line
                 updated += 1
+
     added = 0
+
     if new_data is not None and not new_data.empty:
         for unix, line in format_rows(new_data):
             if unix not in rows:
                 rows[unix] = line
                 added += 1
+
     body = "".join(rows[t] for t in sorted(rows))
+
     return (HEADER + LINE_END + body).encode("utf-8"), added, updated
 
 
@@ -199,6 +246,7 @@ def split_by_utc_day(data: pd.DataFrame) -> dict[date, pd.DataFrame]:
     """Group canonical rows by UTC calendar day (files are daily in UTC)."""
     df = data.copy()
     df["time"] = pd.to_datetime(df["time"], utc=True)
+
     return {d: g for d, g in df.groupby(df["time"].dt.date)}
 
 
@@ -208,7 +256,13 @@ def read_auswaves_csv(content: bytes | str) -> pd.DataFrame:
     ``time`` becomes a UTC timestamp; -9999 values are kept as-is (callers decide).
     """
     text = content.decode("utf-8") if isinstance(content, bytes) else content
-    df = pd.read_csv(io.StringIO(text), header=0, names=CANONICAL_COLUMNS, index_col=False,
-                     dtype={"site": str, "buoy_id": str, "timestamp": str})
+    df = pd.read_csv(
+        io.StringIO(text),
+        header=0,
+        names=CANONICAL_COLUMNS,
+        index_col=False,
+        dtype={"site": str, "buoy_id": str, "timestamp": str},
+    )
     df["time"] = pd.to_datetime(df["time"].astype("int64"), unit="s", utc=True)
+
     return df

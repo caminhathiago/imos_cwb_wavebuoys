@@ -55,7 +55,7 @@ _PLOT_RE = re.compile(r"_MEMplot_(\d{8}_\d{4})UTC\.jpg$")
 @dataclass
 class PlotWindow:
     start: pd.Timestamp
-    existing: set[pd.Timestamp]          # times (minute) that already have a plot
+    existing: set[pd.Timestamp]  # times (minute) that already have a plot
 
 
 @dataclass
@@ -77,22 +77,39 @@ class PlotOutcome:
 # plan
 # =============================================================================
 
+
 def plan(storage: AusWavesStorage, site: Site, now: datetime, args, log) -> PlotWindow:
-    window_start = parse_utc(args.start) if args.start else pd.Timestamp(now - timedelta(hours=args.hours))
+    window_start = (
+        parse_utc(args.start)
+        if args.start
+        else pd.Timestamp(now - timedelta(hours=args.hours))
+    )
     existing = set()
+
     for y, m in datawell.months_between(window_start, now):
-        for rp in storage.list_relpaths(f"{paths.mem_plot_dir(site.region, site.name)}{y:04d}/{m:02d}/"):
+        for rp in storage.list_relpaths(
+            f"{paths.mem_plot_dir(site.region, site.name)}{y:04d}/{m:02d}/"
+        ):
             hit = _PLOT_RE.search(rp)
+
             if hit:
-                existing.add(pd.Timestamp(datetime.strptime(hit[1], "%Y%m%d_%H%M"), tz="UTC"))
+                existing.add(
+                    pd.Timestamp(datetime.strptime(hit[1], "%Y%m%d_%H%M"), tz="UTC")
+                )
+
     in_window = sorted(t for t in existing if t >= window_start)
+
     if args.start:
         start = window_start
     elif in_window:
         start = max(window_start, in_window[0])
     else:
         start = pd.Timestamp(now - timedelta(hours=args.first_hours))
-    log.debug(f"window from {start:%Y-%m-%d %H:%M} UTC; {len(in_window)} plot(s) already in it")
+
+    log.debug(
+        f"window from {start:%Y-%m-%d %H:%M} UTC; {len(in_window)} plot(s) already in it"
+    )
+
     return PlotWindow(start, existing)
 
 
@@ -100,60 +117,116 @@ def plan(storage: AusWavesStorage, site: Site, now: datetime, args, log) -> Plot
 # EXTRACT
 # =============================================================================
 
-def extract(storage: AusWavesStorage, site: Site, window: PlotWindow, now: datetime) -> dict:
+
+def extract(
+    storage: AusWavesStorage, site: Site, window: PlotWindow, now: datetime
+) -> dict:
     days = days_between(window.start.to_pydatetime(), now)
+
     if site.type == "datawell":
-        return {code: load_raw(storage, site.region, site.name, code, None, days) for code in DATAWELL_CODES}
-    return {(s, src): load_raw(storage, site.region, site.name, s, src, days)
-            for s in ("frequencyData", "waves") for src in SOURCES}
+        return {
+            code: load_raw(storage, site.region, site.name, code, None, days)
+            for code in DATAWELL_CODES
+        }
+
+    return {
+        (s, src): load_raw(storage, site.region, site.name, s, src, days)
+        for s in ("frequencyData", "waves")
+        for src in SOURCES
+    }
 
 
 # =============================================================================
 # TRANSFORM
 # =============================================================================
 
+
 def sofar_spectra(raw: dict) -> tuple[pd.DataFrame, str | None]:
     """One row per spectrum time: frequency, energy, a1..b2 arrays + hsig, tp, dp."""
     freq, sources = choose_source(raw, "frequencyData", keys=["_t", "frequency"])
+
     if freq.empty:
         return pd.DataFrame(), None
+
     waves, _ = choose_source(raw, "waves")
     rows = []
+
     for t, g in freq.groupby("_t"):
         g = g.sort_values("frequency")
-        rows.append({"time": t, "frequency": g["frequency"].to_numpy(float),
-                     "energy": g["varianceDensity"].to_numpy(float),
-                     **{k: g[k].to_numpy(float) for k in ("a1", "b1", "a2", "b2")}})
+        rows.append(
+            {
+                "time": t,
+                "frequency": g["frequency"].to_numpy(float),
+                "energy": g["varianceDensity"].to_numpy(float),
+                **{k: g[k].to_numpy(float) for k in ("a1", "b1", "a2", "b2")},
+            }
+        )
+
     spec = pd.DataFrame(rows)
+
     if waves.empty:
         spec[["hsig", "tp", "dp"]] = float("nan")
     else:
-        idx = nearest_index(spec["time"], waves["_t"], tolerance=pd.Timedelta(minutes=1))
-        for col, src in (("hsig", "significantWaveHeight"), ("tp", "peakPeriod"), ("dp", "peakDirection")):
+        idx = nearest_index(
+            spec["time"], waves["_t"], tolerance=pd.Timedelta(minutes=1)
+        )
+
+        for col, src in (
+            ("hsig", "significantWaveHeight"),
+            ("tp", "peakPeriod"),
+            ("dp", "peakDirection"),
+        ):
             spec[col] = take(waves, idx, src)
+
     return spec, sources
 
 
-def transform(site: Site, raw: dict, window: PlotWindow, log) -> tuple[list[tuple[pd.Timestamp, bytes]], str | None, int]:
+def transform(
+    site: Site, raw: dict, window: PlotWindow, log
+) -> tuple[list[tuple[pd.Timestamp, bytes]], str | None, int]:
     """[(time, jpg)] for the spectra in the window without a plot; also sources, failures."""
+
     if site.type == "datawell":
-        spec, sources = datawell.spectra(*(raw[c] for c in DATAWELL_CODES)), "0xF20/21/28/25"
+        spec, sources = (
+            datawell.spectra(*(raw[c] for c in DATAWELL_CODES)),
+            "0xF20/21/28/25",
+        )
     else:
         spec, sources = sofar_spectra(raw)
+
     if spec.empty:
         return [], sources, 0
-    spec = spec[(spec["time"] >= window.start)
-                & ~spec["time"].dt.floor("min").isin(window.existing)].sort_values("time")
+
+    spec = spec[
+        (spec["time"] >= window.start)
+        & ~spec["time"].dt.floor("min").isin(window.existing)
+    ].sort_values("time")
     plots, failed = [], 0
+
     for r in spec.itertuples(index=False):
         try:
-            jpg = mem.mem_plot(site.type, r.frequency, r.energy, r.a1, r.b1, r.a2, r.b2, r.hsig, r.tp, r.dp,
-                               r.time, site.timezone or "Australia/Perth")
+            jpg = mem.mem_plot(
+                site.type,
+                r.frequency,
+                r.energy,
+                r.a1,
+                r.b1,
+                r.a2,
+                r.b2,
+                r.hsig,
+                r.tp,
+                r.dp,
+                r.time,
+                site.timezone or "Australia/Perth",
+            )
             plots.append((r.time, jpg))
         except Exception as e:
             failed += 1
-            log.warning(f"spectrum {r.time:%Y-%m-%d %H:%M} UTC not plotted: {type(e).__name__}: {e}",
-                        extra={"error_type": "MemPlotFailed"})
+            log.warning(
+                f"spectrum {r.time:%Y-%m-%d %H:%M} UTC not plotted: {type(e).__name__}: {e}",
+                extra={"error_type": "MemPlotFailed"},
+            )
+
     return plots, sources, failed
 
 
@@ -161,15 +234,33 @@ def transform(site: Site, raw: dict, window: PlotWindow, log) -> tuple[list[tupl
 # LOAD
 # =============================================================================
 
-def load(storage: AusWavesStorage, site: Site, plots: list[tuple[pd.Timestamp, bytes]], log) -> PlotOutcome:
+
+def load(
+    storage: AusWavesStorage, site: Site, plots: list[tuple[pd.Timestamp, bytes]], log
+) -> PlotOutcome:
     outcome = PlotOutcome()
+
     for t, jpg in plots:
-        outcome.results.append(storage.write_bytes(paths.mem_plot_relpath(site.region, site.name, t), jpg,
-                                                   content_type="image/jpeg"))
+        outcome.results.append(
+            storage.write_bytes(
+                paths.mem_plot_relpath(site.region, site.name, t),
+                jpg,
+                content_type="image/jpeg",
+            )
+        )
         outcome.times.append(t)
+
     for r in outcome.results:
         for err in r.errors:
-            log.warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
+            log.warning(
+                err,
+                extra={
+                    "error_type": (
+                        "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"
+                    )
+                },
+            )
+
     return outcome
 
 
@@ -177,14 +268,32 @@ def load(storage: AusWavesStorage, site: Site, plots: list[tuple[pd.Timestamp, b
 # report
 # =============================================================================
 
-def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, outcome: PlotOutcome, sources: str | None,
-           failed: int) -> None:
-    s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if outcome.s3_failed else "ok")
-    span = (f"+{len(outcome.times)} plot(s) {min(outcome.times):%Y-%m-%d %H:%M}..{max(outcome.times):%Y-%m-%d %H:%M} UTC"
-            if outcome.times else "+0 plots")
-    detail = (span + (f" | sources: {sources}" if sources else "")
-              + (f" | not plotted: {failed}" if failed else "")
-              + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}")
+
+def report(
+    run: logs.RunLog,
+    site: Site,
+    storage: AusWavesStorage,
+    outcome: PlotOutcome,
+    sources: str | None,
+    failed: int,
+) -> None:
+    s3 = (
+        "n/a (dry run)"
+        if storage.dry_run
+        else ("FAILED" if outcome.s3_failed else "ok")
+    )
+    span = (
+        f"+{len(outcome.times)} plot(s) {min(outcome.times):%Y-%m-%d %H:%M}..{max(outcome.times):%Y-%m-%d %H:%M} UTC"
+        if outcome.times
+        else "+0 plots"
+    )
+    detail = (
+        span
+        + (f" | sources: {sources}" if sources else "")
+        + (f" | not plotted: {failed}" if failed else "")
+        + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
+    )
+
     if outcome.s3_failed and outcome.local_failed:
         status = logs.ERROR
     elif outcome.s3_failed or outcome.local_failed or failed:
@@ -193,6 +302,7 @@ def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, outcome: Plot
         status = logs.NO_NEW_DATA
     else:
         status = logs.OK
+
     run.set_site_status(site.name, status, detail)
 
 
@@ -200,24 +310,45 @@ def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, outcome: Plot
 # main
 # =============================================================================
 
+
 def parse_args():
     p = base_parser(__doc__.splitlines()[0])
-    p.add_argument("--instruments", nargs="+", default=list(INSTRUMENTS), choices=INSTRUMENTS)
-    p.add_argument("--hours", type=float, default=48, help="plot spectra of the last N hours without a plot (default 48)")
-    p.add_argument("--first-hours", type=float, default=3,
-                   help="a site without any plot in the window starts N hours back (default 3)")
-    p.add_argument("--start", default=None, help="plot every spectrum from this time (ISO, UTC), e.g. a backfill")
+    p.add_argument(
+        "--instruments", nargs="+", default=list(INSTRUMENTS), choices=INSTRUMENTS
+    )
+    p.add_argument(
+        "--hours",
+        type=float,
+        default=48,
+        help="plot spectra of the last N hours without a plot (default 48)",
+    )
+    p.add_argument(
+        "--first-hours",
+        type=float,
+        default=3,
+        help="a site without any plot in the window starts N hours back (default 3)",
+    )
+    p.add_argument(
+        "--start",
+        default=None,
+        help="plot every spectrum from this time (ISO, UTC), e.g. a backfill",
+    )
+
     return p.parse_args()
 
 
 def _sites(args) -> list[Site]:
     sites = []
+
     for instrument in args.instruments:
         sites += load_sites(instrument, args.metadata_file, args.sites, strict=False)
+
     if args.sites:
         unknown = sorted(set(args.sites) - {s.name for s in sites})
+
         if unknown:
             raise ValueError(f"sites not found for {args.instruments}: {unknown}")
+
     return sites
 
 
@@ -228,7 +359,11 @@ def main(run: logs.RunLog, args) -> None:
     sites = _sites(args)
     run.header(
         sites=len(sites),
-        storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
+        storage=(
+            "local only (dry run)"
+            if storage.dry_run
+            else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}"
+        ),
     )
 
     def process(site: Site, ctx) -> None:
@@ -244,5 +379,11 @@ def main(run: logs.RunLog, args) -> None:
 
 if __name__ == "__main__":
     args = parse_args()
-    sys.exit(run_script(SCRIPT, lambda run: main(run, args), local_root=local_root(args),
-                        send_emails=not args.no_email))
+    sys.exit(
+        run_script(
+            SCRIPT,
+            lambda run: main(run, args),
+            local_root=local_root(args),
+            send_emails=not args.no_email,
+        )
+    )

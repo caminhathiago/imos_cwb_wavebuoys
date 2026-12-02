@@ -28,7 +28,10 @@ from wavebuoy_nrt.auswaves import writer
 from wavebuoy_nrt.qc import qc
 from wavebuoy_nrt.qc.streams import attach_qc, load_qc
 from wavebuoy_nrt.auswaves.buoys_csv import update_state
-from wavebuoy_nrt.auswaves.text_archive import latest_text_archive_time, read_text_archive_day
+from wavebuoy_nrt.auswaves.text_archive import (
+    latest_text_archive_time,
+    read_text_archive_day,
+)
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import parse_utc
 from wavebuoy_nrt.core.metadata import Site
@@ -36,20 +39,23 @@ from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
 from wavebuoy_nrt.ingest.archive import load_raw
 
 FIRST_LOOKBACK = timedelta(hours=24)  # sites without any text_archive yet
-FLAG_REFRESH = timedelta(hours=48)    # = auswaves-qc.py re-qualify window
-MAX_DAYS = timedelta(days=31)         # never process more than this in one run
+FLAG_REFRESH = timedelta(hours=48)  # = auswaves-qc.py re-qualify window
+MAX_DAYS = timedelta(days=31)  # never process more than this in one run
 # CSV flag column -> the value it qualifies (no QC flag: 2 if the value exists, else 9)
 FLAG_COLUMNS = {"qf_waves": "hsig", "qf_sst": "sst", "qf_bott_temp": "bott_temp"}
 
-ArchiveDays = dict[date, tuple[bytes | None, pd.DataFrame]]  # day -> (file bytes, parsed rows)
+# day -> (file bytes, parsed rows)
+ArchiveDays = dict[date, tuple[bytes | None, pd.DataFrame]]
 
 
 @dataclass
 class ProcWindow:
-    after: pd.Timestamp                 # new records: strictly after this
-    start: datetime                     # first day of source data to read
+    after: pd.Timestamp  # new records: strictly after this
+    start: datetime  # first day of source data to read
     last_archived: pd.Timestamp | None  # newest row already in text_archive
-    rebuild_after: pd.Timestamp | None = None  # rows after this are rebuilt (flag refresh)
+    rebuild_after: pd.Timestamp | None = (
+        None  # rows after this are rebuilt (flag refresh)
+    )
 
     def __post_init__(self):
         if self.rebuild_after is None:
@@ -83,8 +89,15 @@ def days_between(start: datetime, end: datetime) -> list[date]:
 # plan
 # =============================================================================
 
-def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, after_arg: str | None,
-                           log, refresh_flags_from: str | None = None) -> ProcWindow:
+
+def plan_processing_window(
+    storage: AusWavesStorage,
+    site: Site,
+    now: datetime,
+    after_arg: str | None,
+    log,
+    refresh_flags_from: str | None = None,
+) -> ProcWindow:
     """Records after the newest archived row (no archive -> last 24 h; --after overrides).
 
     QC flags of the rows already archived are refreshed for the last 48 h, or from
@@ -92,6 +105,7 @@ def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, 
     over an older period) if that is earlier.
     """
     last = latest_text_archive_time(storage, site.region, site.name, now.date())
+
     if after_arg:
         after = parse_utc(after_arg)
     elif last is not None:
@@ -100,16 +114,26 @@ def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, 
         after = pd.Timestamp(now - FIRST_LOOKBACK)
 
     start = max(after.to_pydatetime(), now - MAX_DAYS)
+
     if start > after.to_pydatetime():
-        log.warning(f"last archived row {after:%Y-%m-%d %H:%M} UTC is older than {MAX_DAYS.days} days; "
-                    f"processing only the last {MAX_DAYS.days} days", extra={"error_type": "LongGap"})
+        log.warning(
+            f"last archived row {after:%Y-%m-%d %H:%M} UTC is older than {MAX_DAYS.days} days; "
+            f"processing only the last {MAX_DAYS.days} days",
+            extra={"error_type": "LongGap"},
+        )
+
     refresh_from = pd.Timestamp(now - FLAG_REFRESH)
+
     if refresh_flags_from:
         refresh_from = min(refresh_from, parse_utc(refresh_flags_from))
+
     rebuild_after = min(after, refresh_from)
     start = min(start, rebuild_after.to_pydatetime())
-    log.debug(f"last archived: {last}; processing records after {after}; "
-              f"refreshing QC flags after {rebuild_after}")
+    log.debug(
+        f"last archived: {last}; processing records after {after}; "
+        f"refreshing QC flags after {rebuild_after}"
+    )
+
     return ProcWindow(after, start, last, rebuild_after)
 
 
@@ -117,25 +141,42 @@ def plan_processing_window(storage: AusWavesStorage, site: Site, now: datetime, 
 # EXTRACT (shared part)
 # =============================================================================
 
-def load_raw_with_qc(storage: AusWavesStorage, site: Site, stream: str, source: str | None,
-                     days: list[date], time_col: str = "timestamp") -> pd.DataFrame:
+
+def load_raw_with_qc(
+    storage: AusWavesStorage,
+    site: Site,
+    stream: str,
+    source: str | None,
+    days: list[date],
+    time_col: str = "timestamp",
+) -> pd.DataFrame:
     """raw_data of the days with the QC summary flags of the same records attached
-    (``waves_qc`` / ``surface_temp_qc`` / ``bottom_temp_qc``; NaN where QC is missing)."""
+    (``waves_qc`` / ``surface_temp_qc`` / ``bottom_temp_qc``; NaN where QC is missing).
+    """
     raw = load_raw(storage, site.region, site.name, stream, source, days)
+
     if raw.empty:
         return raw
-    return attach_qc(raw, load_qc(storage, site.region, site.name, stream, source, days), time_col)
+
+    return attach_qc(
+        raw, load_qc(storage, site.region, site.name, stream, source, days), time_col
+    )
 
 
-def read_archive(storage: AusWavesStorage, site: Site, window: ProcWindow, now: datetime) -> ArchiveDays:
+def read_archive(
+    storage: AusWavesStorage, site: Site, window: ProcWindow, now: datetime
+) -> ArchiveDays:
     """Existing daily CSVs of the window (incl. the flag-refresh period) up to today."""
-    return {d: read_text_archive_day(storage, site.region, site.name, d)
-            for d in days_between(window.start, now)}
+    return {
+        d: read_text_archive_day(storage, site.region, site.name, d)
+        for d in days_between(window.start, now)
+    }
 
 
 # =============================================================================
 # TRANSFORM (shared part)
 # =============================================================================
+
 
 def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
     """New rows (after ``window.after``) without a QC flag -> 2 (value present) or 9 (value
@@ -145,19 +186,34 @@ def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
     """
     new = (rows["time"] > window.after).to_numpy()
     missing_any = np.zeros(len(rows), dtype=bool)
+
     for flag_col, value_col in FLAG_COLUMNS.items():
-        flags = rows[flag_col].to_numpy(dtype=float) if flag_col in rows else np.full(len(rows), np.nan)
-        values = rows[value_col].to_numpy(dtype=float) if value_col in rows else np.full(len(rows), np.nan)
+        flags = (
+            rows[flag_col].to_numpy(dtype=float)
+            if flag_col in rows
+            else np.full(len(rows), np.nan)
+        )
+        values = (
+            rows[value_col].to_numpy(dtype=float)
+            if value_col in rows
+            else np.full(len(rows), np.nan)
+        )
         has_value = ~np.isnan(values) & (values != writer.FILL_VALUE)
         flags = np.where(np.isnan(flags) & ~has_value, qc.MISSING, flags)
         no_flag = np.isnan(flags) & new
         flags = np.where(no_flag, qc.NOT_EVALUATED, flags)
         missing_any |= no_flag
         rows[flag_col] = flags
+
     n = int(missing_any.sum())
+
     if n:
-        log.warning(f"{n} new row(s) without QC flags (auswaves-qc.py output missing) -> written as 2 "
-                    "(not evaluated)", extra={"error_type": "QcFlagsMissing"})
+        log.warning(
+            f"{n} new row(s) without QC flags (auswaves-qc.py output missing) -> written as 2 "
+            "(not evaluated)",
+            extra={"error_type": "QcFlagsMissing"},
+        )
+
     return n
 
 
@@ -165,30 +221,55 @@ def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
 # LOAD
 # =============================================================================
 
-def load_daily_csvs(storage: AusWavesStorage, site: Site, rows: pd.DataFrame, archive: ArchiveDays,
-                    window: ProcWindow, log) -> LoadOutcome:
+
+def load_daily_csvs(
+    storage: AusWavesStorage,
+    site: Site,
+    rows: pd.DataFrame,
+    archive: ArchiveDays,
+    window: ProcWindow,
+    log,
+) -> LoadOutcome:
     """Add the new rows (after ``window.after``) to their daily CSVs and refresh the QF_*
     fields of the rebuilt older rows (only where a QC flag exists and differs); every other
     byte of the existing rows is kept."""
     outcome = LoadOutcome()
+
     for day, day_rows in writer.split_by_utc_day(rows).items():
-        existing = archive[day][0] if day in archive \
+        existing = (
+            archive[day][0]
+            if day in archive
             else read_text_archive_day(storage, site.region, site.name, day)[0]
+        )
         new = day_rows[day_rows["time"] > window.after]
         old = day_rows[day_rows["time"] <= window.after]
-        updates = {int(r["time"].timestamp()): {c: r[c] for c in FLAG_COLUMNS if c in r and pd.notna(r[c])}
-                   for r in old.to_dict("records")}
+        updates = {
+            int(r["time"].timestamp()): {
+                c: r[c] for c in FLAG_COLUMNS if c in r and pd.notna(r[c])
+            }
+            for r in old.to_dict("records")
+        }
         content, n, n_upd = writer.render_daily_csv(new, existing, flag_updates=updates)
         relpath = paths.text_archive_relpath(site.region, site.name, day)
+
         if n or n_upd:
             outcome.results.append(storage.write_bytes(relpath, content))
             outcome.added += n
             outcome.flags_updated += n_upd
         else:
             storage.sync_local(relpath, existing)
+
     for r in outcome.results:
         for err in r.errors:
-            log.warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
+            log.warning(
+                err,
+                extra={
+                    "error_type": (
+                        "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"
+                    )
+                },
+            )
+
     return outcome
 
 
@@ -200,65 +281,135 @@ def _position(value) -> float | None:
 def state_update(site: Site, rows: pd.DataFrame) -> dict:
     """Newest row -> buoys_csv_state record (last_updated + position)."""
     newest = rows.sort_values("time").iloc[-1]
-    return {"site": site.name, "last_updated": int(newest["time"].timestamp()),
-            "latitude": _position(newest.get("lat")), "longitude": _position(newest.get("lon"))}
+
+    return {
+        "site": site.name,
+        "last_updated": int(newest["time"].timestamp()),
+        "latitude": _position(newest.get("lat")),
+        "longitude": _position(newest.get("lon")),
+    }
 
 
-def state_candidate(site: Site, new: pd.DataFrame, outcome: LoadOutcome, archive: ArchiveDays) -> dict | None:
+def state_candidate(
+    site: Site, new: pd.DataFrame, outcome: LoadOutcome, archive: ArchiveDays
+) -> dict | None:
     """The site's newest row for buoys_csv_state, offered on every run: the new rows if they
     were written, else the newest row already archived. The state only moves forward, so this
-    catches up after a run that wrote its rows but was stopped before saving the state."""
+    catches up after a run that wrote its rows but was stopped before saving the state.
+    """
+
     if outcome.written and not new.empty:
         return state_update(site, new)
+
     frames = [df for _, df in archive.values() if not df.empty]
+
     return state_update(site, pd.concat(frames, ignore_index=True)) if frames else None
 
 
-def save_state_updates(run: logs.RunLog, storage: AusWavesStorage, updates: dict[tuple[str, str], list[dict]],
-                       instrument: str) -> None:
+def save_state_updates(
+    run: logs.RunLog,
+    storage: AusWavesStorage,
+    updates: dict[tuple[str, str], list[dict]],
+    instrument: str,
+) -> None:
     """buoys_csv_state per region: S3 first, then local; written only when a site moved forward."""
     log = run.run_logger("state")
+
     for (region, website_filename), site_updates in updates.items():
         try:
-            relpath, changed, result = update_state(storage, region, website_filename, instrument, site_updates, log)
+            relpath, changed, result = update_state(
+                storage, region, website_filename, instrument, site_updates, log
+            )
+
             if result is None:
                 log.debug(f"buoys state unchanged: {relpath}")
                 continue
-            log.info(f"buoys state updated: {relpath} ({changed} of {len(site_updates)} site(s) moved forward)")
+
+            log.info(
+                f"buoys state updated: {relpath} ({changed} of {len(site_updates)} site(s) moved forward)"
+            )
+
             for err in result.errors:
-                log.warning(f"buoys state {relpath}: {err}",
-                            extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
+                log.warning(
+                    f"buoys state {relpath}: {err}",
+                    extra={
+                        "error_type": (
+                            "S3PutFailed"
+                            if err.startswith("S3")
+                            else "LocalWriteFailed"
+                        )
+                    },
+                )
         except Exception as e:
-            log.error(f"could not update buoys state for {region}: {type(e).__name__}: {e}", exc_info=True)
+            log.error(
+                f"could not update buoys state for {region}: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
 
 
 # =============================================================================
 # report
 # =============================================================================
 
-def report_no_new_data(run: logs.RunLog, site: Site, window: ProcWindow, extra: str = "") -> None:
+
+def report_no_new_data(
+    run: logs.RunLog, site: Site, window: ProcWindow, extra: str = ""
+) -> None:
     last = window.last_archived
-    detail = (f"last archived {last:%Y-%m-%d %H:%M} UTC" if last is not None
-              else "no archive yet and no source records in the last 24 h")
-    run.set_site_status(site.name, logs.NO_NEW_DATA, detail + (f" | {extra}" if extra else ""))
+    detail = (
+        f"last archived {last:%Y-%m-%d %H:%M} UTC"
+        if last is not None
+        else "no archive yet and no source records in the last 24 h"
+    )
+    run.set_site_status(
+        site.name, logs.NO_NEW_DATA, detail + (f" | {extra}" if extra else "")
+    )
 
 
-def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, rows: pd.DataFrame, sources: dict,
-           outcome: LoadOutcome, extra: str = "", extra_failed: bool = False) -> None:
-    s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if outcome.s3_failed else "ok")
-    flags = rows["qf_waves"].value_counts().sort_index() if not rows.empty else pd.Series(dtype=int)
-    span = (f"+{outcome.added} row(s) {rows['time'].min():%Y-%m-%d %H:%M}..{rows['time'].max():%Y-%m-%d %H:%M} UTC"
-            if not rows.empty else "+0 rows")
-    detail = (span
-              + (" | sources: " + ", ".join(f"{k}={v}" for k, v in sources.items() if v) if sources else "")
-              + " | QF_waves " + ("/".join(f"{int(k)}:{v}" for k, v in flags.items()) or "-")
-              + f" | flags refreshed: {outcome.flags_updated}"
-              + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
-              + (f" | {extra}" if extra else ""))
+def report(
+    run: logs.RunLog,
+    site: Site,
+    storage: AusWavesStorage,
+    rows: pd.DataFrame,
+    sources: dict,
+    outcome: LoadOutcome,
+    extra: str = "",
+    extra_failed: bool = False,
+) -> None:
+    s3 = (
+        "n/a (dry run)"
+        if storage.dry_run
+        else ("FAILED" if outcome.s3_failed else "ok")
+    )
+    flags = (
+        rows["qf_waves"].value_counts().sort_index()
+        if not rows.empty
+        else pd.Series(dtype=int)
+    )
+    span = (
+        f"+{outcome.added} row(s) {rows['time'].min():%Y-%m-%d %H:%M}..{rows['time'].max():%Y-%m-%d %H:%M} UTC"
+        if not rows.empty
+        else "+0 rows"
+    )
+    detail = (
+        span
+        + (
+            " | sources: " + ", ".join(f"{k}={v}" for k, v in sources.items() if v)
+            if sources
+            else ""
+        )
+        + " | QF_waves "
+        + ("/".join(f"{int(k)}:{v}" for k, v in flags.items()) or "-")
+        + f" | flags refreshed: {outcome.flags_updated}"
+        + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
+        + (f" | {extra}" if extra else "")
+    )
+
     if outcome.s3_failed and outcome.local_failed:
         status = logs.ERROR
     elif outcome.s3_failed or outcome.local_failed or extra_failed:
         status = logs.WARNING
     else:
         status = logs.OK
+
     run.set_site_status(site.name, status, detail)

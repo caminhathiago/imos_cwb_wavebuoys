@@ -67,12 +67,18 @@ class SofarClient:
         self.timeout = timeout
 
     def _get(self, endpoint: str, params: dict) -> dict:
-        response = self._session.get(f"{BASE_URL}/{endpoint}", params=params, timeout=self.timeout)
+        response = self._session.get(
+            f"{BASE_URL}/{endpoint}", params=params, timeout=self.timeout
+        )
+
         if response.status_code != 200:
             raise SofarAPIError(endpoint, response.status_code, response.text)
+
         return response.json()
 
-    def _wave_data(self, spotter_id: str, start: datetime | str, end: datetime, streams: list[str]) -> dict:
+    def _wave_data(
+        self, spotter_id: str, start: datetime | str, end: datetime, streams: list[str]
+    ) -> dict:
         enabled = {f for s in streams for f in STREAM_FLAGS[s]}
         params = {
             "spotterId": spotter_id,
@@ -83,9 +89,12 @@ class SofarClient:
             "limit": "500",
         }
         params.update({flag: str(flag in enabled).lower() for flag in ALL_FLAGS})
+
         return self._get("wave-data", params)["data"]
 
-    def fetch_wave_data(self, spotter_id: str, start: datetime, end: datetime) -> dict[str, list[dict]]:
+    def fetch_wave_data(
+        self, spotter_id: str, start: datetime, end: datetime
+    ) -> dict[str, list[dict]]:
         """All wave-data streams between ``start`` and ``end`` (UTC), paginated per stream."""
         first = self._wave_data(spotter_id, start, end, list(STREAM_FLAGS))
         limit = int(first.get("limit") or 100)
@@ -94,35 +103,67 @@ class SofarClient:
         for stream in STREAM_FLAGS:
             records = out[stream]
             page_len, pages = len(records), 1
+
             # a full page means the stream was truncated: continue from its last timestamp
             # (startDate is inclusive, so boundary records repeat; they are de-duplicated on merge)
             while page_len >= limit:
                 cursor = records[-1]["timestamp"]
-                page = self._wave_data(spotter_id, cursor, end, [stream]).get(stream) or []
+                page = (
+                    self._wave_data(spotter_id, cursor, end, [stream]).get(stream) or []
+                )
                 pages += 1
                 page_len = len(page)
+
                 if not page:
                     break
+
                 if page[-1]["timestamp"] <= cursor:
-                    logger.warning("pagination of %s stuck at %s for %s", stream, cursor, spotter_id)
+                    logger.warning(
+                        "pagination of %s stuck at %s for %s",
+                        stream,
+                        cursor,
+                        spotter_id,
+                    )
                     break
+
                 records.extend(page)
+
                 if pages > MAX_PAGES:
                     raise RuntimeError(f"too many pages for {stream} ({spotter_id})")
-            logger.debug("%s %s: %d records in %d page(s)", spotter_id, stream, len(records), pages)
+
+            logger.debug(
+                "%s %s: %d records in %d page(s)",
+                spotter_id,
+                stream,
+                len(records),
+                pages,
+            )
+
         return out
 
-    def fetch_sensor_data(self, spotter_id: str, start: datetime, end: datetime) -> list[dict]:
+    def fetch_sensor_data(
+        self, spotter_id: str, start: datetime, end: datetime
+    ) -> list[dict]:
         """Smart-mooring sensor data (no processing_source), requested in 7-day chunks."""
         records: list[dict] = []
         chunk_start = start
+
         while chunk_start < end:
             chunk_end = min(chunk_start + SENSOR_CHUNK, end)
-            data = self._get("sensor-data", {
-                "spotterId": spotter_id, "startDate": _iso(chunk_start), "endDate": _iso(chunk_end),
-            }).get("data") or []
+            data = (
+                self._get(
+                    "sensor-data",
+                    {
+                        "spotterId": spotter_id,
+                        "startDate": _iso(chunk_start),
+                        "endDate": _iso(chunk_end),
+                    },
+                ).get("data")
+                or []
+            )
             records.extend(data)
             chunk_start = chunk_end
+
         return records
 
     def fetch_latest(self, spotter_id: str) -> dict:
@@ -133,32 +174,41 @@ class SofarClient:
 # tabulation (original field names preserved)
 # ---------------------------------------------------------------------------
 
+
 def tabulate_stream(stream: str, records: list[dict]) -> pd.DataFrame:
     if not records:
         return pd.DataFrame()
 
     if stream == "frequencyData":
         rows = []
+
         for r in records:
             arrays = {k: v for k, v in r.items() if isinstance(v, list)}
             scalars = {k: v for k, v in r.items() if not isinstance(v, list)}
             n = len(arrays.get("frequency", []))
+
             for i in range(n):
                 row = dict(scalars)
-                row.update({k: (v[i] if i < len(v) else None) for k, v in arrays.items()})
+                row.update(
+                    {k: (v[i] if i < len(v) else None) for k, v in arrays.items()}
+                )
                 rows.append(row)
+
         df = pd.DataFrame(rows)
         lead = ["timestamp", "frequency"]
 
     elif stream == "partitionData":
         rows = []
+
         for r in records:
             scalars = {k: v for k, v in r.items() if k != "partitions"}
+
             for i, p in enumerate(r.get("partitions") or []):
                 row = dict(scalars)
                 row["partition"] = i
                 row.update(p)
                 rows.append(row)
+
         df = pd.DataFrame(rows)
         lead = ["timestamp", "partition"]
 
@@ -166,7 +216,10 @@ def tabulate_stream(stream: str, records: list[dict]) -> pd.DataFrame:
         df = pd.DataFrame(records)
         lead = ["timestamp"]
 
-    cols = [c for c in lead if c in df.columns] + [c for c in df.columns if c not in lead]
+    cols = [c for c in lead if c in df.columns] + [
+        c for c in df.columns if c not in lead
+    ]
+
     return df[cols]
 
 
@@ -176,14 +229,20 @@ def system_snapshot(latest: dict, fetched_at: datetime) -> pd.DataFrame:
     ``reported_at`` is the newest timestamp in the payload (track/waves): the best
     available proxy for when Sofar received these values (they carry no timestamp).
     """
+
     if not latest:
         return pd.DataFrame()
+
     timestamps = [
         item.get("timestamp")
         for key in ("track", "waves", "frequencyData")
         for item in (latest.get(key) or [])
         if isinstance(item, dict) and item.get("timestamp")
     ]
-    row = {"reported_at": max(timestamps) if timestamps else None, "fetched_at": _iso(fetched_at)}
+    row = {
+        "reported_at": max(timestamps) if timestamps else None,
+        "fetched_at": _iso(fetched_at),
+    }
     row.update({k: v for k, v in latest.items() if not isinstance(v, (list, dict))})
+
     return pd.DataFrame([row])

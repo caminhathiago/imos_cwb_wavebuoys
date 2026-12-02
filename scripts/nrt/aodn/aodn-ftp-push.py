@@ -60,6 +60,7 @@ def aodn_storage(args) -> AusWavesStorage:
     """The AODN prefix (S3 + local), as aodn-netcdf.py; S3 is read even in --dry-run."""
     prefix = (os.getenv(AODN_PREFIX_ENV) or "aodn_dev/").strip().strip("/") + "/"
     root = paths.get_local_root(args.local_base).parent / prefix.rstrip("/")
+
     return AusWavesStorage(s3=AusWavesS3(), local_root=root, prefix=prefix)
 
 
@@ -71,15 +72,28 @@ def nc_relpath(row: pd.Series) -> str:
 # plan
 # =============================================================================
 
+
 def plan(report: pd.DataFrame, site: Site, log) -> pd.DataFrame:
-    rows = report[(report["site"] == site.name) & (report["fingerprint"] != "")
-                  & (report["fingerprint"] != report["delivered_fingerprint"])]
+    rows = report[
+        (report["site"] == site.name)
+        & (report["fingerprint"] != "")
+        & (report["fingerprint"] != report["delivered_fingerprint"])
+    ]
     not_on_s3 = rows["s3_ok"].astype(str) != "True"
+
     if not_on_s3.any():
-        log.warning(f"{int(not_on_s3.sum())} file(s) not on S3 (aodn-netcdf S3 write failed) -> not pushed: "
-                    f"{', '.join(rows.loc[not_on_s3, 'file'])}", extra={"error_type": "NotOnS3"})
+        log.warning(
+            f"{int(not_on_s3.sum())} file(s) not on S3 (aodn-netcdf S3 write failed) -> not pushed: "
+            f"{', '.join(rows.loc[not_on_s3, 'file'])}",
+            extra={"error_type": "NotOnS3"},
+        )
+
     rows = rows[~not_on_s3]
-    log.debug(f"{len(rows)} file(s) to push" + (f": {', '.join(rows['file'])}" if len(rows) else ""))
+    log.debug(
+        f"{len(rows)} file(s) to push"
+        + (f": {', '.join(rows['file'])}" if len(rows) else "")
+    )
+
     return rows
 
 
@@ -87,15 +101,19 @@ def plan(report: pd.DataFrame, site: Site, log) -> pd.DataFrame:
 # EXTRACT + TRANSFORM
 # =============================================================================
 
+
 def extract(storage: AusWavesStorage, row: pd.Series) -> bytes:
     data = storage.read_bytes(nc_relpath(row))
+
     if not data:
         raise FileNotFoundError(f"{nc_relpath(row)} not found under the AODN prefix")
+
     return data
 
 
 def check(name: str, data: bytes) -> None:
     """The bytes open as netCDF and have a TIME variable with records."""
+
     with netCDF4.Dataset(name, mode="r", memory=data) as ds:
         if "TIME" not in ds.variables or ds.variables["TIME"].size == 0:
             raise ValueError("no TIME records")
@@ -105,85 +123,136 @@ def check(name: str, data: bytes) -> None:
 # LOAD
 # =============================================================================
 
+
 def push(session: F.AodnFtp | None, name: str, data: bytes) -> None:
     size = session.put(name, data)
+
     if size != len(data):
         raise IOError(f"size on server {size} B != {len(data)} B")
 
 
-def record_delivery(storage: AusWavesStorage, report: pd.DataFrame, file: str, fingerprint: str, log) -> None:
+def record_delivery(
+    storage: AusWavesStorage, report: pd.DataFrame, file: str, fingerprint: str, log
+) -> None:
     """Mark one file delivered and save the report at once (S3 first, then local), so a run
     stopped part-way never pushes the already delivered files again."""
     hit = report["file"] == file
     report.loc[hit, "delivered_utc"] = M.now_utc_str()
     report.loc[hit, "delivered_fingerprint"] = fingerprint
     result = R.save(storage, report)
+
     if not result.ok:
-        log.warning(f"delivery of {file} not recorded ({'; '.join(result.errors)}): it may be pushed again "
-                    "next run", extra={"error_type": "ReportWriteFailed"})
+        log.warning(
+            f"delivery of {file} not recorded ({'; '.join(result.errors)}): it may be pushed again "
+            "next run",
+            extra={"error_type": "ReportWriteFailed"},
+        )
 
 
 # =============================================================================
 # main
 # =============================================================================
 
+
 def parse_args():
     p = base_parser(__doc__.splitlines()[0])
-    p.add_argument("--target", choices=("test", "aodn"), default=None,
-                   help=f"FTP server (default: {F.TARGET_ENV} in .env, else {F.DEFAULT_TARGET})")
+    p.add_argument(
+        "--target",
+        choices=("test", "aodn"),
+        default=None,
+        help=f"FTP server (default: {F.TARGET_ENV} in .env, else {F.DEFAULT_TARGET})",
+    )
+
     return p.parse_args()
 
 
 def main(run: logs.RunLog, args) -> None:
     storage = aodn_storage(args)
     sites, held = [], []
+
     for instrument in INSTRUMENTS:
-        for s in load_sites(instrument, args.metadata_file, args.sites, log=run.run_logger("plan"), strict=False):
+        for s in load_sites(
+            instrument,
+            args.metadata_file,
+            args.sites,
+            log=run.run_logger("plan"),
+            strict=False,
+        ):
             (sites if s.aodn_push else held).append(s)
+
     if args.sites:
         unknown = sorted(set(args.sites) - {s.name for s in sites + held})
+
         if unknown:
             raise ValueError(f"sites not found: {unknown}")
+
     which = args.target or F.target()
-    run.header(sites=len(sites), not_sent=len(held), report=f"S3 {storage.s3.bucket}/{storage.prefix}{R.REPORT}",
-               ftp=f"{which} ({os.getenv(F._CREDENTIALS[which][0])}/{F.remote_dir(which)})"
-               + (" -- DRY RUN, nothing sent" if args.dry_run else ""))
+    run.header(
+        sites=len(sites),
+        not_sent=len(held),
+        report=f"S3 {storage.s3.bucket}/{storage.prefix}{R.REPORT}",
+        ftp=f"{which} ({os.getenv(F._CREDENTIALS[which][0])}/{F.remote_dir(which)})"
+        + (" -- DRY RUN, nothing sent" if args.dry_run else ""),
+    )
+
     if held:
-        run.run_logger("plan").info(f"send_aodn = 0 or not built (not pushed): {', '.join(s.name for s in held)}")
+        run.run_logger("plan").info(
+            f"send_aodn = 0 or not built (not pushed): {', '.join(s.name for s in held)}"
+        )
+
     report = R.load(storage)
     todo = {s.name: plan(report, s, run.site(s.name).stage("plan")) for s in sites}
     n_files = sum(len(r) for r in todo.values())
     session = None
+
     if n_files and not args.dry_run:
-        session = F.AodnFtp(which)                 # a connection failure fails the run (ops email)
+        session = F.AodnFtp(which)  # a connection failure fails the run (ops email)
         run.run_logger("ftp").info(f"connected to {which} FTP, folder /{session.dir}")
-    delivered: dict[str, str] = {}                 # file -> fingerprint pushed this run
+
+    delivered: dict[str, str] = {}  # file -> fingerprint pushed this run
 
     def process(site: Site, ctx) -> None:
         rows = todo[site.name]
+
         if rows.empty:
             run.set_site_status(site.name, logs.NO_NEW_DATA, "nothing to push")
             return
+
         out = PushOutcome()
+
         for _, row in rows.iterrows():
             try:
                 ctx.at("extract")
                 data = extract(storage, row)
                 ctx.at("check")
                 check(row["file"], data)
+
                 if session is not None:
                     ctx.at("push")
                     push(session, row["file"], data)
                     delivered[row["file"]] = row["fingerprint"]
-                    record_delivery(storage, report, row["file"], row["fingerprint"], ctx.at("report"))
+                    record_delivery(
+                        storage,
+                        report,
+                        row["file"],
+                        row["fingerprint"],
+                        ctx.at("report"),
+                    )
+
                 out.sent.append(row["file"])
             except Exception as e:
                 out.failed.append(row["file"])
-                ctx.at("push").warning(f"{row['file']} not pushed: {type(e).__name__}: {e}",
-                                       extra={"error_type": "FtpPushFailed"})
+                ctx.at("push").warning(
+                    f"{row['file']} not pushed: {type(e).__name__}: {e}",
+                    extra={"error_type": "FtpPushFailed"},
+                )
+
         verb = "would push" if args.dry_run else "pushed"
         detail = f"{verb} {len(out.sent)}: {', '.join(out.sent) or '-'}" + (
-            f" | FAILED {len(out.failed)}: {', '.join(out.failed)}" if out.failed else "")
+            f" | FAILED {len(out.failed)}: {', '.join(out.failed)}"
+            if out.failed
+            else ""
+        )
         run.set_site_status(site.name, logs.WARNING if out.failed else logs.OK, detail)
 
     try:
@@ -191,11 +260,20 @@ def main(run: logs.RunLog, args) -> None:
     finally:
         if session is not None:
             session.close()
+
     if delivered:
-        run.run_logger("report").info(f"{R.REPORT}: {len(delivered)} delivery(ies) recorded")
+        run.run_logger("report").info(
+            f"{R.REPORT}: {len(delivered)} delivery(ies) recorded"
+        )
 
 
 if __name__ == "__main__":
     args = parse_args()
-    sys.exit(run_script(SCRIPT, lambda run: main(run, args), local_root=local_root(args),
-                        send_emails=not args.no_email))
+    sys.exit(
+        run_script(
+            SCRIPT,
+            lambda run: main(run, args),
+            local_root=local_root(args),
+            send_emails=not args.no_email,
+        )
+    )

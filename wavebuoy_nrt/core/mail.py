@@ -22,13 +22,22 @@ SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465
 
 
-def send_email(to: list[str], subject: str, body: str,
-               attachments: list[Path] | None = None, timeout: int = 30) -> None:
+def send_email(
+    to: list[str],
+    subject: str,
+    body: str,
+    attachments: list[Path] | None = None,
+    timeout: int = 30,
+) -> None:
     """Send one plain-text email to all recipients. Raises on failure."""
     sender = os.getenv("EMAIL_FROM")
     password = os.getenv("EMAIL_FROM_APP_PASSWORD")
+
     if not sender or not password:
-        raise EnvironmentError("EMAIL_FROM / EMAIL_FROM_APP_PASSWORD are not set (see .env)")
+        raise EnvironmentError(
+            "EMAIL_FROM / EMAIL_FROM_APP_PASSWORD are not set (see .env)"
+        )
+
     if not to:
         raise ValueError("no recipients")
 
@@ -37,8 +46,10 @@ def send_email(to: list[str], subject: str, body: str,
     msg["From"] = sender
     msg["To"] = ", ".join(to)
     msg.attach(MIMEText(body, "plain", "utf-8"))
+
     for path in attachments or []:
         path = Path(path)
+
         if path.exists():
             part = MIMEApplication(path.read_bytes(), Name=path.name)
             part["Content-Disposition"] = f'attachment; filename="{path.name}"'
@@ -47,4 +58,5 @@ def send_email(to: list[str], subject: str, body: str,
     with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=timeout) as server:
         server.login(sender, password)
         server.sendmail(sender, to, msg.as_string())
+
     logger.debug("email sent to %s: %s", to, subject)

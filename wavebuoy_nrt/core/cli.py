@@ -14,24 +14,46 @@ from wavebuoy_nrt.core.storage import AusWavesStorage
 
 def base_parser(description: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=description)
-    p.add_argument("-s", "--sites", nargs="+", default=None,
-                   help="only process these sites (names as in buoys_metadata.csv)")
-    p.add_argument("-m", "--metadata-file", default=None,
-                   help="buoys_metadata.csv to use (default: METADATA_PATH/buoys_metadata.csv)")
-    p.add_argument("--local-base", default=None,
-                   help="override AUSWAVES_LOCAL_BASE (e.g. a scratch folder for testing)")
-    p.add_argument("--dry-run", action="store_true",
-                   help="no S3 at all: read and write only the local tree under --local-base")
-    p.add_argument("--no-email", action="store_true",
-                   help="do not send any email (buoy alerts or ops emails); still logged")
+    p.add_argument(
+        "-s",
+        "--sites",
+        nargs="+",
+        default=None,
+        help="only process these sites (names as in buoys_metadata.csv)",
+    )
+    p.add_argument(
+        "-m",
+        "--metadata-file",
+        default=None,
+        help="buoys_metadata.csv to use (default: METADATA_PATH/buoys_metadata.csv)",
+    )
+    p.add_argument(
+        "--local-base",
+        default=None,
+        help="override AUSWAVES_LOCAL_BASE (e.g. a scratch folder for testing)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="no S3 at all: read and write only the local tree under --local-base",
+    )
+    p.add_argument(
+        "--no-email",
+        action="store_true",
+        help="do not send any email (buoy alerts or ops emails); still logged",
+    )
+
     return p
 
 
 def parse_utc(value: str | None) -> pd.Timestamp | None:
     """ISO string -> UTC timestamp (naive values are taken as UTC); None stays None."""
+
     if not value:
         return None
+
     ts = pd.Timestamp(value)
+
     return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
 
 
@@ -40,4 +62,6 @@ def local_root(args) -> Path:
 
 
 def make_storage(args) -> AusWavesStorage:
-    return AusWavesStorage(s3=None if args.dry_run else AusWavesS3(), local_root=local_root(args))
+    return AusWavesStorage(
+        s3=None if args.dry_run else AusWavesS3(), local_root=local_root(args)
+    )

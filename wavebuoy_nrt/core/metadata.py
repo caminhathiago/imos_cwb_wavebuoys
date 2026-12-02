@@ -35,17 +35,22 @@ def default_metadata_file() -> Path:
     """AUSWAVES_METADATA_FILE if set (AusWaves only; e.g. a test metadata file), else
     METADATA_PATH/buoys_metadata.csv (shared with the AODN scripts)."""
     override = os.getenv("AUSWAVES_METADATA_FILE")
+
     if override:
         return Path(override)
+
     base = os.getenv("METADATA_PATH")
+
     if not base:
         raise EnvironmentError("METADATA_PATH is not set (see .env)")
+
     return Path(base) / METADATA_FILE_NAME
 
 
 def _split_emails(value) -> list[str]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return []
+
     return [e.strip() for e in str(value).replace(",", ";").split(";") if e.strip()]
 
 
@@ -62,6 +67,7 @@ def override_alert_emails() -> list[str]:
 @dataclass
 class Site:
     """One row of buoys_metadata.csv, with the fields the AusWaves pipelines use."""
+
     name: str
     serial: str
     type: str
@@ -69,16 +75,18 @@ class Site:
     website_filename: str
     deploy_lat: float
     deploy_lon: float
-    time_cutoff: float          # hours, transmission-gap alert
-    search_rad: float           # metres, out-of-radius alert
+    time_cutoff: float  # hours, transmission-gap alert
+    search_rad: float  # metres, out-of-radius alert
     send_alert_emails: bool
     alert_emails: list[str]
     sofar_token: str | None = None
     datawell_name: str | None = None
     datawell_datapath: str | None = None
-    qc_config_id: int | None = None     # qc_config.csv config_id (buoys_metadata.csv qc_config_id)
-    deploy_depth: float | None = None   # m; 0 = drifter (watch circle not applied)
-    region_key: str | None = None       # wa, vic, ... (core/regions.py)
+    qc_config_id: int | None = (
+        None  # qc_config.csv config_id (buoys_metadata.csv qc_config_id)
+    )
+    deploy_depth: float | None = None  # m; 0 = drifter (watch circle not applied)
+    region_key: str | None = None  # wa, vic, ... (core/regions.py)
     timezone: str | None = None
     enable_pipeline: bool = True
     process_aodn: bool = False
@@ -120,12 +128,15 @@ class Site:
 def _opt_str(value) -> str | None:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
+
     value = str(value).strip()
+
     return value or None
 
 
 def _opt_float(value) -> float | None:
     value = _opt_str(value)
+
     try:
         return None if value is None else float(value)
     except ValueError:
@@ -140,8 +151,10 @@ def _opt_int(value) -> int | None:
 def _flag(value, default: bool = False) -> bool:
     """1 / 0 / blank columns -> bool (blank -> default)."""
     value = _opt_str(value)
+
     if value is None:
         return default
+
     try:
         return bool(int(float(value)))
     except ValueError:
@@ -151,18 +164,21 @@ def _flag(value, default: bool = False) -> bool:
 def _id(value) -> str | None:
     """wmo_id / wigos_id: keep as text, without a spurious '.0'."""
     value = _opt_str(value)
+
     return value[:-2] if value and value.endswith(".0") else value
 
 
 def _region(row: dict) -> regions.Region:
     if _opt_str(row.get("region")):
         return regions.get(row["region"])
-    return regions.get(paths.region_from_web_path(row["web_path"]))       # old schema
+
+    return regions.get(paths.region_from_web_path(row["web_path"]))  # old schema
 
 
 def _site(row: dict) -> Site:
     region = _region(row)
     name = str(row["name"]).strip()
+
     return Site(
         name=name,
         serial=str(row["serial"]).strip(),
@@ -177,12 +193,14 @@ def _site(row: dict) -> Site:
         alert_emails=_split_emails(row.get("alert_emails")),
         sofar_token=_opt_str(row.get("sofar_token")),
         datawell_name=_opt_str(row.get("datawell_name")),
-        datawell_datapath=os.getenv("DATAWELL_DATAPATH") or _opt_str(row.get("datawell_datapath")),
+        datawell_datapath=os.getenv("DATAWELL_DATAPATH")
+        or _opt_str(row.get("datawell_datapath")),
         qc_config_id=_opt_int(row.get("qc_config_id")),
         deploy_depth=_opt_float(row.get("DeployDepth")),
         region_key=region.key,
         timezone=regions.site_timezone(name, region),
-        enable_pipeline=_flag(row.get("enable_pipeline"), default=True),   # old schema: no column -> on
+        # old schema: no column -> on
+        enable_pipeline=_flag(row.get("enable_pipeline"), default=True),
         process_aodn=_flag(row.get("process_aodn")),
         send_aodn=_flag(row.get("send_aodn")),
         version=_opt_str(row.get("version")),
@@ -192,8 +210,13 @@ def _site(row: dict) -> Site:
     )
 
 
-def load_sites(buoy_type: str, metadata_file: str | os.PathLike | None = None,
-               site_names: list[str] | None = None, log=None, strict: bool = True) -> list[Site]:
+def load_sites(
+    buoy_type: str,
+    metadata_file: str | os.PathLike | None = None,
+    site_names: list[str] | None = None,
+    log=None,
+    strict: bool = True,
+) -> list[Site]:
     """Sites of one ``type`` (sofar / omc / datawell) with ``enable_pipeline`` = 1.
 
     ``site_names`` (-s) restricts the list and overrides ``enable_pipeline`` (a disabled site
@@ -203,16 +226,27 @@ def load_sites(buoy_type: str, metadata_file: str | os.PathLike | None = None,
     path = Path(metadata_file) if metadata_file else default_metadata_file()
     df = pd.read_csv(path, dtype={"sofar_token": str, "serial": str, "wigos_id": str})
     df = df[df["type"].astype(str).str.strip().str.lower() == buoy_type.lower()]
+
     if site_names:
         unknown = sorted(set(site_names) - set(df["name"]))
+
         if unknown and strict:
-            raise ValueError(f"sites not found in {path.name} for type={buoy_type}: {unknown}")
+            raise ValueError(
+                f"sites not found in {path.name} for type={buoy_type}: {unknown}"
+            )
+
         df = df[df["name"].isin(site_names)]
 
     sites = [_site(row) for row in df.to_dict("records")]
+
     if site_names:
         disabled = [s.name for s in sites if not s.enable_pipeline]
+
         if disabled and log is not None:
-            log.info(f"processing site(s) with enable_pipeline=0 because they were named explicitly: {disabled}")
+            log.info(
+                f"processing site(s) with enable_pipeline=0 because they were named explicitly: {disabled}"
+            )
+
         return sites
+
     return [s for s in sites if s.enable_pipeline]

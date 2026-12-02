@@ -57,13 +57,17 @@ VARIABLES: tuple[Variable, ...] = (
     Variable("hsig_sea", "WSSHS", "hsSea", "Hsig_sea (m)", SEA),
     Variable("tm_sea", "WPFMS", "tmSea", "Tm_sea (s)", SEA),
     Variable("dm_sea", "SSWMDS", "dmSea", "Dm_sea (deg)", SEA, circular=True),
-    Variable("dmspr_sea", "WMDSS", "dmsprSea", "DmSpr_sea (deg)", SEA),          # code: ours (no AODN code)
+    # code: ours (no AODN code)
+    Variable("dmspr_sea", "WMDSS", "dmsprSea", "DmSpr_sea (deg)", SEA),
     Variable("hsig_swell", "WSSHSW", "hsSwell", "Hsig_swell (m)", SWELL),
     Variable("tm_swell", "WPFMSW", "tmSwell", "Tm_swell (s)", SWELL),
     Variable("dm_swell", "SSWMDSW", "dmSwell", "Dm_swell (deg)", SWELL, circular=True),
-    Variable("dmspr_swell", "WMDSSW", "dmsprSwell", "DmSpr_swell (deg)", SWELL),  # code: ours (no AODN code)
+    # code: ours (no AODN code)
+    Variable("dmspr_swell", "WMDSSW", "dmsprSwell", "DmSpr_swell (deg)", SWELL),
     Variable("sst", "TEMP", "surf_temp", "SST (degC)", SURFACE_TEMP),
-    Variable("bott_temp", "TEMP_bottom", "bottom_temp", "Bottom Temp (degC)", BOTTOM_TEMP),
+    Variable(
+        "bott_temp", "TEMP_bottom", "bottom_temp", "Bottom Temp (degC)", BOTTOM_TEMP
+    ),
 )
 
 BY_NAME: dict[str, Variable] = {v.name: v for v in VARIABLES}
@@ -78,4 +82,6 @@ def from_aodn(code: str) -> Variable:
     try:
         return BY_AODN[code]
     except KeyError:
-        raise KeyError(f"unknown AODN parameter code {code!r} (add it to core/variables.py)") from None
+        raise KeyError(
+            f"unknown AODN parameter code {code!r} (add it to core/variables.py)"
+        ) from None

@@ -31,14 +31,23 @@ from wavebuoy_nrt.ingest.timematch import nearest_index, take
 KELVIN = 273.15
 
 
-def build_bulk(site: Site, f25: pd.DataFrame, f80: pd.DataFrame, f82: pd.DataFrame,
-               after: pd.Timestamp | None = None) -> pd.DataFrame:
+def build_bulk(
+    site: Site,
+    f25: pd.DataFrame,
+    f80: pd.DataFrame,
+    f82: pd.DataFrame,
+    after: pd.Timestamp | None = None,
+) -> pd.DataFrame:
     """Canonical rows for 0xF25 records newer than ``after``."""
+
     if f25.empty:
         return pd.DataFrame()
+
     waves = f25[f25["_t"] > after] if after is not None else f25
+
     if waves.empty:
         return pd.DataFrame()
+
     waves = waves.reset_index(drop=True)
     times = waves["_t"]
 
@@ -62,5 +71,5 @@ def build_bulk(site: Site, f25: pd.DataFrame, f80: pd.DataFrame, f82: pd.DataFra
         idx = nearest_index(times, f80["_t"])
         out["lat"] = np.rad2deg(take(f80, idx, "lat_rad"))
         out["lon"] = np.rad2deg(take(f80, idx, "lon_rad"))
-    return out
 
+    return out

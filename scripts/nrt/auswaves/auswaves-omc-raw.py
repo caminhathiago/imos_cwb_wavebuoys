@@ -36,9 +36,11 @@ TIME_COL = "time"
 # EXTRACT
 # =============================================================================
 
+
 def extract(client: OmcClient, site: Site, from_utc: str, log) -> pd.DataFrame:
     waves = client.fetch_wave_data(site.serial, from_utc)
     log.debug(f"fetched {len(waves)} record(s) (from_utc={from_utc})")
+
     return waves
 
 
@@ -46,11 +48,31 @@ def extract(client: OmcClient, site: Site, from_utc: str, log) -> pd.DataFrame:
 # LOAD
 # =============================================================================
 
-def load(storage: AusWavesStorage, site: Site, waves: pd.DataFrame, log) -> ArchiveOutcome:
-    outcome = archive_table(storage, site.region, site.name, STREAM, waves, RAW_KEYS,
-                            time_col=TIME_COL, sourced=False)
+
+def load(
+    storage: AusWavesStorage, site: Site, waves: pd.DataFrame, log
+) -> ArchiveOutcome:
+    outcome = archive_table(
+        storage,
+        site.region,
+        site.name,
+        STREAM,
+        waves,
+        RAW_KEYS,
+        time_col=TIME_COL,
+        sourced=False,
+    )
+
     for err in outcome.errors:
-        log.warning(err, extra={"error_type": "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"})
+        log.warning(
+            err,
+            extra={
+                "error_type": (
+                    "S3PutFailed" if err.startswith("S3") else "LocalWriteFailed"
+                )
+            },
+        )
+
     return outcome
 
 
@@ -58,10 +80,21 @@ def load(storage: AusWavesStorage, site: Site, waves: pd.DataFrame, log) -> Arch
 # report
 # =============================================================================
 
-def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, waves: pd.DataFrame,
-           outcome: ArchiveOutcome) -> None:
-    s3 = "n/a (dry run)" if storage.dry_run else ("FAILED" if outcome.s3_failed else "ok")
+
+def report(
+    run: logs.RunLog,
+    site: Site,
+    storage: AusWavesStorage,
+    waves: pd.DataFrame,
+    outcome: ArchiveOutcome,
+) -> None:
+    s3 = (
+        "n/a (dry run)"
+        if storage.dry_run
+        else ("FAILED" if outcome.s3_failed else "ok")
+    )
     detail = f"{outcome.summary()} | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
+
     if not waves.empty:
         detail += f" | newest fetched {pd.to_datetime(waves[TIME_COL], utc=True).max():%Y-%m-%d %H:%M} UTC"
     else:
@@ -75,6 +108,7 @@ def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, waves: pd.Dat
         status = logs.NO_NEW_DATA
     else:
         status = logs.OK
+
     run.set_site_status(site.name, status, detail)
 
 
@@ -82,10 +116,15 @@ def report(run: logs.RunLog, site: Site, storage: AusWavesStorage, waves: pd.Dat
 # main
 # =============================================================================
 
+
 def parse_args():
     p = base_parser(__doc__.splitlines()[0])
-    p.add_argument("--from-utc", default="-P1D",
-                   help="OMC from_utc (ISO 8601 duration or time); default -P1D")
+    p.add_argument(
+        "--from-utc",
+        default="-P1D",
+        help="OMC from_utc (ISO 8601 duration or time); default -P1D",
+    )
+
     return p.parse_args()
 
 
@@ -95,7 +134,11 @@ def main(run: logs.RunLog, args) -> None:
     sites = load_sites(INSTRUMENT, args.metadata_file, args.sites)
     run.header(
         sites=len(sites),
-        storage="local only (dry run)" if storage.dry_run else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}",
+        storage=(
+            "local only (dry run)"
+            if storage.dry_run
+            else f"S3 {storage.s3.bucket}/{paths.get_prefix()} + local {root}"
+        ),
     )
     client = OmcClient()  # one access token for the whole run
 
@@ -109,5 +152,11 @@ def main(run: logs.RunLog, args) -> None:
 
 if __name__ == "__main__":
     args = parse_args()
-    sys.exit(run_script(SCRIPT, lambda run: main(run, args), local_root=local_root(args),
-                        send_emails=not args.no_email))
+    sys.exit(
+        run_script(
+            SCRIPT,
+            lambda run: main(run, args),
+            local_root=local_root(args),
+            send_emails=not args.no_email,
+        )
+    )

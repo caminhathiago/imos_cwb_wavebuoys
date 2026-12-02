@@ -37,14 +37,20 @@ COLUMN_MAP = {
 }
 
 
-def build_bulk(site: Site, waves: pd.DataFrame, after: pd.Timestamp | None = None) -> pd.DataFrame:
+def build_bulk(
+    site: Site, waves: pd.DataFrame, after: pd.Timestamp | None = None
+) -> pd.DataFrame:
     """Canonical rows for OMC records newer than ``after``."""
     waves = with_time(waves, "time")
+
     if waves.empty:
         return pd.DataFrame()
+
     waves = waves.drop_duplicates(subset="_t", keep="last")
+
     if after is not None:
         waves = waves[waves["_t"] > after]
+
     if waves.empty:
         return pd.DataFrame()
 
@@ -52,9 +58,20 @@ def build_bulk(site: Site, waves: pd.DataFrame, after: pd.Timestamp | None = Non
     out["time"] = pd.to_datetime(out["time"], utc=True)
     out["site"] = site.name
     out["buoy_id"] = site.serial
+
     for src, dst in COLUMN_MAP.items():
-        out[dst] = pd.to_numeric(waves[src], errors="coerce").to_numpy() if src in waves else float("nan")
-    out["qf_waves"] = pd.to_numeric(waves["waves_qc"], errors="coerce").to_numpy() if "waves_qc" in waves         else float("nan")
+        out[dst] = (
+            pd.to_numeric(waves[src], errors="coerce").to_numpy()
+            if src in waves
+            else float("nan")
+        )
+
+    out["qf_waves"] = (
+        pd.to_numeric(waves["waves_qc"], errors="coerce").to_numpy()
+        if "waves_qc" in waves
+        else float("nan")
+    )
     out["lat"] = site.deploy_lat
     out["lon"] = site.deploy_lon
+
     return out

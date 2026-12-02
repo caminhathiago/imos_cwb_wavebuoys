@@ -51,9 +51,11 @@ class MetadataMissing(Exception):
 # site ids
 # =============================================================================
 
+
 def _camel_to_id(site_id: str) -> str:
     site_id = re.sub(r"([a-z])([A-Z])", r"\1-\2", site_id)
     site_id = re.sub(r"([A-Za-z])(\d+)", r"\1-\2", site_id)
+
     return site_id.upper()
 
 
@@ -62,15 +64,21 @@ def site_id(site_name: str) -> str:
     'TorbayInshore' -> 'TORBAY-INSHORE', 'PortHedlandB15PPA' -> 'PORT-HEDLAND-B15',
     'TIDE_SouthAfricaDrifting05' -> 'UWA-DRIFTER-05'."""
     m = re.match(r"^TIDE_SouthAfricaDrifting(\d+)$", site_name)
+
     if m:
         return f"UWA-DRIFTER-{m.group(1)}"
+
     name = re.sub(r"_+", "", site_name).strip()
+
     if not name.endswith(PPA_SITE_SUFFIX):
         return _camel_to_id(name)
+
     base = name.removesuffix(PPA_SITE_SUFFIX)
+
     for token in PPA_UNSPLIT_TOKENS:
         if base.endswith(token):
             return f"{_camel_to_id(base.removesuffix(token))}-{token}"
+
     return _camel_to_id(base)
 
 
@@ -78,11 +86,12 @@ def site_id(site_name: str) -> str:
 # deployment sheets + regional metadata
 # =============================================================================
 
+
 @dataclass(frozen=True)
 class Deployment:
     path: str
     deploy_date: date
-    values: dict          # Parameter -> "Metadata Wave Buoy" value
+    values: dict  # Parameter -> "Metadata Wave Buoy" value
 
     def get(self, key: str, default=None):
         v = self.values.get(key, default)
@@ -91,8 +100,12 @@ class Deployment:
     @property
     def operating_institution(self) -> str:
         v = self.get("Operating institution")
+
         if not v:
-            raise MetadataMissing(f"'Operating institution' missing in {Path(self.path).name}")
+            raise MetadataMissing(
+                f"'Operating institution' missing in {Path(self.path).name}"
+            )
+
         return "IMOS" if "IMOS" in str(v) else str(v).strip()
 
 
@@ -104,15 +117,25 @@ def _deploy_date(path: str) -> date:
 def deployment_files(site: Site) -> list[str]:
     """Valid deployment sheets of a site, oldest first (lock files '~$...' ignored)."""
     base = os.getenv("IRDS_PATH")
+
     if not base:
         raise EnvironmentError("IRDS_PATH is not set (see .env)")
+
     folder = Path(base) / "Data" / site.region / site.name.replace("_", "")
     files = []
+
     for sub in ("metadata", "AODN_metadata"):
-        files += [f for f in glob.glob(str(folder / sub / "*.xlsx"))
-                  if not Path(f).name.startswith("~$") and _DEPLOY_RE.match(Path(f).name)]
+        files += [
+            f
+            for f in glob.glob(str(folder / sub / "*.xlsx"))
+            if not Path(f).name.startswith("~$") and _DEPLOY_RE.match(Path(f).name)
+        ]
+
     if not files:
-        raise MetadataMissing(f"no deployment sheet metadata_<site>_deploy<YYYYmmdd>.xlsx in {folder}\\metadata")
+        raise MetadataMissing(
+            f"no deployment sheet metadata_<site>_deploy<YYYYmmdd>.xlsx in {folder}\\metadata"
+        )
+
     return sorted(set(files), key=_deploy_date)
 
 
@@ -122,17 +145,26 @@ def _read_sheet(path: str) -> dict | None:
     e.g. the old multi-site sheets)."""
     df = pd.read_excel(path, engine="openpyxl")
     value_cols = df.filter(regex="Metadata").columns
+
     if "Parameter" not in df or len(value_cols) == 0:
         return None
+
     return dict(zip(df["Parameter"].astype(str), df[value_cols[0]]))
 
 
 def deployments(site: Site) -> list[Deployment]:
     """Standard deployment sheets of a site, oldest first (non-standard sheets are skipped)."""
-    deps = [Deployment(f, _deploy_date(f), v) for f in deployment_files(site)
-            if (v := _read_sheet(f)) is not None]
+    deps = [
+        Deployment(f, _deploy_date(f), v)
+        for f in deployment_files(site)
+        if (v := _read_sheet(f)) is not None
+    ]
+
     if not deps:
-        raise MetadataMissing(f"no standard deployment sheet (Parameter / 'Metadata Wave Buoy' columns) for {site.name}")
+        raise MetadataMissing(
+            f"no standard deployment sheet (Parameter / 'Metadata Wave Buoy' columns) for {site.name}"
+        )
+
     return deps
 
 
@@ -140,38 +172,52 @@ def deployment_for(deps: list[Deployment], month: pd.Period) -> Deployment | Non
     """Sheet with the latest deploy date <= the month's last day (None: month before deployment)."""
     end = month.end_time.date()
     valid = [d for d in deps if d.deploy_date <= end]
+
     return valid[-1] if valid else None
 
 
 @lru_cache(maxsize=1)
 def regional_metadata() -> pd.DataFrame:
     base = os.getenv("METADATA_PATH")
+
     if not base:
         raise EnvironmentError("METADATA_PATH is not set (see .env)")
+
     return pd.read_csv(Path(base) / "regional_metadata.csv", encoding="utf-8-sig")
 
 
 def regional_row(dep: Deployment) -> pd.Series:
     reg = regional_metadata()
     rows = reg[reg["operating_institution"] == dep.operating_institution]
+
     if rows.empty:
-        raise MetadataMissing(f"operating institution {dep.operating_institution!r} not in regional_metadata.csv")
+        raise MetadataMissing(
+            f"operating institution {dep.operating_institution!r} not in regional_metadata.csv"
+        )
+
     return rows.iloc[0]
 
 
 def file_prefix(dep: Deployment) -> str:
-    return "IMOS_COASTAL-WAVE-BUOYS" if dep.operating_institution == "IMOS" \
+    return (
+        "IMOS_COASTAL-WAVE-BUOYS"
+        if dep.operating_institution == "IMOS"
         else str(regional_row(dep)["operating_institution_nc_preffix"])
+    )
 
 
 def file_name(product: str, site: Site, dep: Deployment, month: pd.Period) -> str:
-    return NC_FILE_NAME[product].format(operating_institution=file_prefix(dep), month=month.to_timestamp(),
-                                        site_id=site_id(site.name))
+    return NC_FILE_NAME[product].format(
+        operating_institution=file_prefix(dep),
+        month=month.to_timestamp(),
+        site_id=site_id(site.name),
+    )
 
 
 # =============================================================================
 # attributes
 # =============================================================================
+
 
 @lru_cache(maxsize=None)
 def attrs_template(product: str) -> dict:
@@ -181,21 +227,28 @@ def attrs_template(product: str) -> dict:
 
 def _water_depth(dep: Deployment):
     v = dep.get("Water depth")
+
     if isinstance(v, str):
         m = re.search(r"(\d+(\.\d+)?)", v)
         v = m.group(1) if m else None
-    return np.float32(float(v)) if v is not None else None      # as production (e.g. 28.5 m)
+
+    # as production (e.g. 28.5 m)
+    return np.float32(float(v)) if v is not None else None
 
 
-def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m: float | None) -> dict:
+def global_attributes(
+    site: Site, dep: Deployment, product: str, watch_circle_m: float | None
+) -> dict:
     """Attributes that do not depend on the data (data-derived ones: see dataset.data_attributes)."""
     drifter = site.is_drifter
     reg = regional_row(dep)
     sid = site_id(site.name)
     institution = reg["operating_institution_long_name"]
     instrument = dep.get("Instrument")
-    title = (f"Near real time integral wave parameters from wave buoys collected by {institution} "
-             f"using a {instrument} at {sid}")
+    title = (
+        f"Near real time integral wave parameters from wave buoys collected by {institution} "
+        f"using a {instrument} at {sid}"
+    )
     a = {
         "site_name": sid,
         "instrument": instrument,
@@ -233,30 +286,38 @@ def global_attributes(site: Site, dep: Deployment, product: str, watch_circle_m:
         "wave_buoy_type": "directional",
         "wave_motion_sensor_type": "GPS",
         "disclaimer": 'Data, products and services from IMOS are provided \\"as is\\" without any warranty '
-                      'as to fitness for a particular purpose.',
+        "as to fitness for a particular purpose.",
         "geospatial_lat_units": "degrees_north",
         "geospatial_lon_units": "degrees_east",
     }
+
     if not drifter and watch_circle_m is not None:
         a["watch_circle"] = int(round(watch_circle_m))
         a["watch_circle_unit"] = "m"
+
     if product == "spectral":
         a["spectral_analysis_technique"] = "Fast Fourier Transform"
         a["spectral_analysis_technique_reference"] = (
             "Kuik, A. J., van Vledder, G. P., & Holthuijsen, L. H. (1988). A Method for the Routine Analysis of "
             "Pitch-and-Roll Buoy Wave Data, Journal of Physical Oceanography, 18(7), 1020-1034. Retrieved Feb 21, "
-            "2022, from https://journals.ametsoc.org/view/journals/phoc/18/7/1520-0485_1988_018_1020_amftra_2_0_co_2.xml")
+            "2022, from https://journals.ametsoc.org/view/journals/phoc/18/7/1520-0485_1988_018_1020_amftra_2_0_co_2.xml"
+        )
+
     # missing sheet values -> template fallback (as production), else dropped; a template
     # placeholder such as "{hull_serial_number}" is never written: NaN instead (as production)
     template = attrs_template(product).get("general_attributes", {})
+
     for k, v in list(a.items()):
         if v is None:
             if k in template:
                 t = template[k]
-                a[k] = np.nan if isinstance(t, str) and re.fullmatch(r"\{\w+\}", t) else t
+                a[k] = (
+                    np.nan if isinstance(t, str) and re.fullmatch(r"\{\w+\}", t) else t
+                )
             else:
                 logger.debug("attribute %s missing for %s; omitted", k, site.name)
                 del a[k]
+
     return a
 
 
