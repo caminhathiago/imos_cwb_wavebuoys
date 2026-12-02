@@ -1,13 +1,12 @@
 """Latest known state of each buoy, read back from what the pipelines archived.
 
-Used by auswaves-alerts.py. One reader per instrument, all returning ``BuoyStatus``:
+Used by auswaves-alerts.py. One reader per instrument (all from raw_data), returning ``BuoyStatus``:
 
   sofar     newest raw_data/waves record (hdr or embedded) -> time + position;
             newest raw_data/system record -> humidity / battery voltage
   omc       newest raw_data/waves record -> time (OMC sends no position)
-  datawell  newest 0xF80 GPS fix in <datawell_datapath> (current + previous month)
-            -> time + position; falls back to the newest 0xF25 record for the time
-            (as MATLAB buoy_search_radius_and_alert.m; Datawell has no raw stage)
+  datawell  newest raw_data/0xF80 GPS fix -> time + position (as MATLAB
+            buoy_search_radius_and_alert.m); falls back to the newest 0xF25 record for the time
 
 The archive readers take an AusWavesStorage; auswaves-alerts.py reads both S3 and the
 local copy and keeps the newer status (``newer``), so a failed S3 write does not look
@@ -18,15 +17,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 
-from wavebuoy_nrt.auswaves.metadata import Site
-from wavebuoy_nrt.auswaves.raw import latest_raw_record
-from wavebuoy_nrt.auswaves.sources import datawell
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage
+from wavebuoy_nrt.core.metadata import Site
+from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.archive import latest_raw_record
+from wavebuoy_nrt.ingest.sources import datawell
 
 
 @dataclass
@@ -89,16 +88,13 @@ def omc_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatu
     return st
 
 
-def datawell_status(site: Site, datapath: str, now: datetime) -> BuoyStatus:
-    if not site.datawell_name:
-        raise ValueError("no datawell_name in buoys_metadata.csv")
-    if not datawell.site_dir(datapath, site.datawell_name).is_dir():
-        raise FileNotFoundError(f"Datawell folder not found: {datawell.site_dir(datapath, site.datawell_name)}")
-    months = datawell.months_between(now - timedelta(days=31), now)
-    f80, _ = datawell.read_months(datapath, site.datawell_name, "F80", months)
-    if not f80.empty:
-        row = f80.iloc[-1]
-        return BuoyStatus(newest_time=row["_t"], lat=float(np.rad2deg(row["lat_rad"])),
-                          lon=float(np.rad2deg(row["lon_rad"])), position_time=row["_t"], source="0xF80")
-    f25, _ = datawell.read_months(datapath, site.datawell_name, "F25", months)
-    return BuoyStatus(newest_time=f25["_t"].iloc[-1] if not f25.empty else None, source="0xF25 (no 0xF80)")
+def datawell_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatus:
+    fix = latest_raw_record(storage, site.region, site.name, "0xF80", [None], now.date(), time_col=datawell.TIME_COL)
+    if fix:
+        lat, lon = _float(fix.get("lat_rad")), _float(fix.get("lon_rad"))
+        st = BuoyStatus(newest_time=fix["_time"], source="raw_data/0xF80")
+        if lat is not None and lon is not None:
+            st.lat, st.lon, st.position_time = float(np.rad2deg(lat)), float(np.rad2deg(lon)), fix["_time"]
+        return st
+    waves = latest_raw_record(storage, site.region, site.name, "0xF25", [None], now.date(), time_col=datawell.TIME_COL)
+    return BuoyStatus(newest_time=waves["_time"] if waves else None, source="raw_data/0xF25 (no 0xF80)")

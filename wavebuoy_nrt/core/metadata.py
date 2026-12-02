@@ -1,4 +1,19 @@
-"""buoys_metadata.csv loading for the AusWaves pipelines."""
+"""buoys_metadata.csv loading for the AusWaves (and new AODN) pipelines.
+
+Trimmed schema (buoys_metadata_dev.csv), one row per site:
+
+    name, region, enable_pipeline, process_aodn, send_aodn, serial, type, datawell_name,
+    version, sofar_token, DeployLoc, DeployLat, DeployLon, DeployDepth, time_cutoff,
+    search_rad, send_alert_emails, alert_emails, wmo_id, wigos_id, qc_config_id
+
+* ``region`` (wa, vic, ...) -> folder / website file / timezone via core/regions.py;
+* ``enable_pipeline`` = 1 puts the site in the AusWaves chain (sites stay in the file while
+  a buoy is offline); AODN additionally needs ``process_aodn`` (build) / ``send_aodn`` (push);
+* the Datawell receiver folder is ``DATAWELL_DATAPATH`` (.env), not a column.
+
+The old full schema (web_path, website_filename, datawell_datapath, no enable_pipeline) is
+still read, so the live file keeps working until it is replaced.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +24,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from wavebuoy_nrt.auswaves import paths
+from wavebuoy_nrt.core import paths, regions
 
 load_dotenv()
 
@@ -17,6 +32,11 @@ METADATA_FILE_NAME = "buoys_metadata.csv"
 
 
 def default_metadata_file() -> Path:
+    """AUSWAVES_METADATA_FILE if set (AusWaves only; e.g. a test metadata file), else
+    METADATA_PATH/buoys_metadata.csv (shared with the AODN scripts)."""
+    override = os.getenv("AUSWAVES_METADATA_FILE")
+    if override:
+        return Path(override)
     base = os.getenv("METADATA_PATH")
     if not base:
         raise EnvironmentError("METADATA_PATH is not set (see .env)")
@@ -56,6 +76,31 @@ class Site:
     sofar_token: str | None = None
     datawell_name: str | None = None
     datawell_datapath: str | None = None
+    qc_config_id: int | None = None     # qc_config.csv config_id (buoys_metadata.csv qc_config_id)
+    deploy_depth: float | None = None   # m; 0 = drifter (watch circle not applied)
+    region_key: str | None = None       # wa, vic, ... (core/regions.py)
+    timezone: str | None = None
+    enable_pipeline: bool = True
+    process_aodn: bool = False
+    send_aodn: bool = False
+    version: str | None = None
+    deploy_loc: str | None = None
+    wmo_id: str | None = None
+    wigos_id: str | None = None
+
+    @property
+    def is_drifter(self) -> bool:
+        return self.deploy_depth == 0
+
+    @property
+    def aodn_build(self) -> bool:
+        """AODN netCDF built: enable_pipeline AND process_aodn."""
+        return self.enable_pipeline and self.process_aodn
+
+    @property
+    def aodn_push(self) -> bool:
+        """AODN netCDF delivered: enable_pipeline AND process_aodn AND send_aodn."""
+        return self.aodn_build and self.send_aodn
 
     @property
     def alert_recipients(self) -> list[str]:
@@ -79,34 +124,95 @@ def _opt_str(value) -> str | None:
     return value or None
 
 
+def _opt_float(value) -> float | None:
+    value = _opt_str(value)
+    try:
+        return None if value is None else float(value)
+    except ValueError:
+        return None
+
+
+def _opt_int(value) -> int | None:
+    value = _opt_str(value)
+    return None if value is None else int(float(value))
+
+
+def _flag(value, default: bool = False) -> bool:
+    """1 / 0 / blank columns -> bool (blank -> default)."""
+    value = _opt_str(value)
+    if value is None:
+        return default
+    try:
+        return bool(int(float(value)))
+    except ValueError:
+        return value.lower() in ("true", "yes", "y")
+
+
+def _id(value) -> str | None:
+    """wmo_id / wigos_id: keep as text, without a spurious '.0'."""
+    value = _opt_str(value)
+    return value[:-2] if value and value.endswith(".0") else value
+
+
+def _region(row: dict) -> regions.Region:
+    if _opt_str(row.get("region")):
+        return regions.get(row["region"])
+    return regions.get(paths.region_from_web_path(row["web_path"]))       # old schema
+
+
+def _site(row: dict) -> Site:
+    region = _region(row)
+    name = str(row["name"]).strip()
+    return Site(
+        name=name,
+        serial=str(row["serial"]).strip(),
+        type=str(row["type"]).strip().lower(),
+        region=region.folder,
+        website_filename=region.website_filename,
+        deploy_lat=float(row["DeployLat"]),
+        deploy_lon=float(row["DeployLon"]),
+        time_cutoff=float(row["time_cutoff"]),
+        search_rad=float(row["search_rad"]),
+        send_alert_emails=_flag(row.get("send_alert_emails")),
+        alert_emails=_split_emails(row.get("alert_emails")),
+        sofar_token=_opt_str(row.get("sofar_token")),
+        datawell_name=_opt_str(row.get("datawell_name")),
+        datawell_datapath=os.getenv("DATAWELL_DATAPATH") or _opt_str(row.get("datawell_datapath")),
+        qc_config_id=_opt_int(row.get("qc_config_id")),
+        deploy_depth=_opt_float(row.get("DeployDepth")),
+        region_key=region.key,
+        timezone=regions.site_timezone(name, region),
+        enable_pipeline=_flag(row.get("enable_pipeline"), default=True),   # old schema: no column -> on
+        process_aodn=_flag(row.get("process_aodn")),
+        send_aodn=_flag(row.get("send_aodn")),
+        version=_opt_str(row.get("version")),
+        deploy_loc=_opt_str(row.get("DeployLoc")),
+        wmo_id=_id(row.get("wmo_id")),
+        wigos_id=_opt_str(row.get("wigos_id")),
+    )
+
+
 def load_sites(buoy_type: str, metadata_file: str | os.PathLike | None = None,
-               site_names: list[str] | None = None) -> list[Site]:
-    """Sites of one ``type`` (sofar / omc / datawell), optionally restricted to ``site_names``."""
+               site_names: list[str] | None = None, log=None, strict: bool = True) -> list[Site]:
+    """Sites of one ``type`` (sofar / omc / datawell) with ``enable_pipeline`` = 1.
+
+    ``site_names`` (-s) restricts the list and overrides ``enable_pipeline`` (a disabled site
+    named explicitly is processed, e.g. a manual backfill before enabling it). ``strict=False``:
+    names of other types are ignored (scripts covering several instruments check them).
+    """
     path = Path(metadata_file) if metadata_file else default_metadata_file()
-    df = pd.read_csv(path)
+    df = pd.read_csv(path, dtype={"sofar_token": str, "serial": str, "wigos_id": str})
     df = df[df["type"].astype(str).str.strip().str.lower() == buoy_type.lower()]
     if site_names:
         unknown = sorted(set(site_names) - set(df["name"]))
-        if unknown:
+        if unknown and strict:
             raise ValueError(f"sites not found in {path.name} for type={buoy_type}: {unknown}")
         df = df[df["name"].isin(site_names)]
 
-    sites = []
-    for row in df.to_dict("records"):
-        sites.append(Site(
-            name=str(row["name"]).strip(),
-            serial=str(row["serial"]).strip(),
-            type=str(row["type"]).strip().lower(),
-            region=paths.region_from_web_path(row["web_path"]),
-            website_filename=str(row["website_filename"]).strip(),
-            deploy_lat=float(row["DeployLat"]),
-            deploy_lon=float(row["DeployLon"]),
-            time_cutoff=float(row["time_cutoff"]),
-            search_rad=float(row["search_rad"]),
-            send_alert_emails=bool(int(row.get("send_alert_emails", 0) or 0)),
-            alert_emails=_split_emails(row.get("alert_emails")),
-            sofar_token=_opt_str(row.get("sofar_token")),
-            datawell_name=_opt_str(row.get("datawell_name")),
-            datawell_datapath=_opt_str(row.get("datawell_datapath")),
-        ))
-    return sites
+    sites = [_site(row) for row in df.to_dict("records")]
+    if site_names:
+        disabled = [s.name for s in sites if not s.enable_pipeline]
+        if disabled and log is not None:
+            log.info(f"processing site(s) with enable_pipeline=0 because they were named explicitly: {disabled}")
+        return sites
+    return [s for s in sites if s.enable_pipeline]

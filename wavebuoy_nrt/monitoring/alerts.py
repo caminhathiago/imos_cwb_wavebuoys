@@ -23,9 +23,9 @@ from datetime import datetime
 
 from pyproj import Geod
 
-from wavebuoy_nrt.auswaves.mail import send_email
-from wavebuoy_nrt.auswaves.metadata import Site
-from wavebuoy_nrt.auswaves.mute import MuteState
+from wavebuoy_nrt.core.mail import send_email
+from wavebuoy_nrt.core.metadata import Site
+from wavebuoy_nrt.core.mute import MuteState
 
 logger = logging.getLogger(__name__)
 

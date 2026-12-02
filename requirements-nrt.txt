@@ -2,3 +2,6 @@ pysofar
 requests
 boto3
 awscli
+tzdata
+matplotlib
+scipy

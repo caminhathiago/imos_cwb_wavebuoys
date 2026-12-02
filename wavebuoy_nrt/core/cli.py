@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from wavebuoy_nrt.auswaves import paths
-from wavebuoy_nrt.auswaves.s3 import AusWavesS3
-from wavebuoy_nrt.auswaves.storage import AusWavesStorage
+from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.aws.s3 import AusWavesS3
+from wavebuoy_nrt.core.storage import AusWavesStorage
 
 
 def base_parser(description: str) -> argparse.ArgumentParser:
