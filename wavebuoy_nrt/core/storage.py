@@ -204,6 +204,27 @@ class AusWavesStorage:
 
         return result
 
+    def write_s3(
+        self, relpath: str, data: bytes, content_type: str = "text/csv"
+    ) -> WriteResult:
+        """S3 only, no local copy: for writers that are not the machine keeping the local
+        copies (the metadata editor on people's computers; the VM pulls the change).
+        Dry run (no S3): the local copy instead."""
+        if self.s3 is None:
+            return self.write_bytes(relpath, data, content_type)
+
+        result = WriteResult(relpath=relpath, s3_ok=False, local_ok=True)
+
+        try:
+            self.s3.put_bytes(self._key(relpath), data, content_type=content_type)
+            result.s3_ok = True
+        except Exception as e:
+            result.errors.append(
+                f"S3 put failed for {relpath}: {type(e).__name__}: {e}"
+            )
+
+        return result
+
     def sync_local(self, relpath: str, data: bytes | None) -> bool:
         """Local self-healing: ``data`` is the current (S3) content of a file that needs no
         write; if the local copy is missing or differs (e.g. an earlier local write failed

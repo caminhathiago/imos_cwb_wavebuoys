@@ -47,6 +47,70 @@ def default_metadata_file() -> Path:
     return Path(base) / METADATA_FILE_NAME
 
 
+METADATA_S3_ENV = "AUSWAVES_METADATA_S3"
+
+
+def metadata_source(log=None) -> Path:
+    """The metadata file the pipelines read.
+
+    AUSWAVES_METADATA_S3 set (path under the S3 prefix, e.g. buoys_metadata_dev.csv): the
+    S3 copy is the master -- it is read and mirrored to <local root>/<path> (written only
+    when it differs), and that local copy is returned; if S3 cannot be read, the last local
+    copy is used (warning). Edits made with the metadata editor (S3 only) reach the VM this
+    way. Not set: default_metadata_file() (a local / network file).
+    """
+    relpath = (os.getenv(METADATA_S3_ENV) or "").strip().strip("/")
+
+    if not relpath:
+        return default_metadata_file()
+
+    return _mirror_from_s3(relpath)  # cached per process: one S3 read per run
+
+
+_MIRRORED: dict[str, Path] = {}
+
+
+def _mirror_from_s3(relpath: str) -> Path:
+    if relpath in _MIRRORED:
+        return _MIRRORED[relpath]
+
+    import logging
+
+    from wavebuoy_nrt.aws.s3 import AusWavesS3
+    from wavebuoy_nrt.core.storage import AusWavesStorage
+
+    logger = logging.getLogger(__name__)
+    local = paths.local_path(relpath)
+
+    try:
+        storage = AusWavesStorage(s3=AusWavesS3())
+        content = storage.read_bytes(relpath)
+    except Exception as e:
+        content = None
+        reason = f"{type(e).__name__}: {e}"
+    else:
+        reason = "not found on S3"
+
+    if content:
+        storage.sync_local(relpath, content)  # logs "local copy repaired" when updated
+    elif local.exists():
+        logger.warning(
+            "buoys metadata %s not read from S3 (%s); using the local copy %s",
+            relpath,
+            reason,
+            local,
+            extra={"error_type": "MetadataFromLocalCopy"},
+        )
+    else:
+        raise FileNotFoundError(
+            f"buoys metadata {relpath}: {reason}, and no local copy at {local}"
+        )
+
+    _MIRRORED[relpath] = local
+
+    return local
+
+
 def _split_emails(value) -> list[str]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return []
@@ -223,7 +287,7 @@ def load_sites(
     named explicitly is processed, e.g. a manual backfill before enabling it). ``strict=False``:
     names of other types are ignored (scripts covering several instruments check them).
     """
-    path = Path(metadata_file) if metadata_file else default_metadata_file()
+    path = Path(metadata_file) if metadata_file else metadata_source(log)
     df = pd.read_csv(path, dtype={"sofar_token": str, "serial": str, "wigos_id": str})
     df = df[df["type"].astype(str).str.strip().str.lower() == buoy_type.lower()]
 
