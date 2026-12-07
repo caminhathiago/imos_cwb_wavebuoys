@@ -26,8 +26,8 @@ from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
 
 logger = logging.getLogger(__name__)
 
-MAX_SENDS = 3
-MUTE_PERIOD = timedelta(days=7)
+MAX_SENDS = 12
+MUTE_PERIOD = timedelta(days=3)
 COLUMNS = ["key", "sends", "last_sent", "muted_until"]
 
 
