@@ -12,8 +12,9 @@ from pathlib import Path
 
 from wavebuoy_nrt.core import paths
 
-# a chain START newer than this without an END = running
-RECENT_START = timedelta(minutes=60)
+# a chain START newer than this without an END = running (= the AusWaves chain's run
+# limit in launchers/register-tasks.ps1; older STARTs without END were killed or crashed)
+RECENT_START = timedelta(hours=2)
 
 _LINE = re.compile(
     r"^\[\w+ (\d\d/\d\d/\d{4}) +(\d+:\d\d:\d\d)\.\d+\] (AODN CHAIN|CHAIN) (START|END)"
@@ -25,7 +26,7 @@ def history_log(root: Path) -> Path:
 
 
 def running_chains(root: Path, now: datetime) -> list[str]:
-    """Chains with a START in the last hour and no END after it (launcher_history.log).
+    """Chains with a START in the last 2 h and no END after it (launcher_history.log).
     Empty if the log does not exist (e.g. on a machine that does not run the chains)."""
     history = history_log(root)
 
