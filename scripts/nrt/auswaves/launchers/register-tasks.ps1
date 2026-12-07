@@ -7,7 +7,7 @@
 
   Tasks (Task Scheduler Library > auswaves, i.e. folder \auswaves\):
     "AusWaves chain"     hourly at hh:10 -> auswaves-pipelines.bat chain
-                         no new instance while one is running; stopped after 50 min
+                         no new instance while one is running; stopped after 2 h
     "AODN chain"         hourly at hh:45 -> auswaves-pipelines.bat aodn (netCDF products)
                          no new instance while one is running; stopped after 40 min
     "AusWaves watchdog"  every 30 min (hh:25, hh:55) -> auswaves-watchdog.ps1
@@ -56,7 +56,7 @@ $today = (Get-Date).Date
 $chainAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$bat`" chain`"" -WorkingDirectory $RepoDir
 $chainTrigger = New-RepeatingTrigger -At $today.AddMinutes(10) -Every (New-TimeSpan -Hours 1)
 $chainSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 50) -StartWhenAvailable -DontStopOnIdleEnd `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -DontStopOnIdleEnd `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
 # ---------------------------------------------------------------- AODN chain
@@ -75,7 +75,7 @@ $wdSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
 Write-Output ("Account: $User" + $(if ($LoggedOnOnly) { '  (only while logged on, no password stored)' } else { '' }))
-Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:10, 50 min limit, no overlap)"
+Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:10, 2 h limit, no overlap)"
 Write-Output "AODN:     cmd.exe /c `"$bat`" aodn   (hourly at hh:45, 40 min limit, no overlap)"
 Write-Output "Watchdog: $watchdog   (every 30 min at hh:25/hh:55, 5 min limit)"
 
