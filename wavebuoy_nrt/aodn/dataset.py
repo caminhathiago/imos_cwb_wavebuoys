@@ -185,14 +185,17 @@ def spectral_dataset(spec: pd.DataFrame) -> xr.Dataset:
     return ds
 
 
-def assign_attributes(ds: xr.Dataset, product: str, global_attrs: dict) -> xr.Dataset:
+def assign_attributes(
+    ds: xr.Dataset, product: str, global_attrs: dict, instrument: str | None = None
+) -> xr.Dataset:
     template = M.attrs_template(product)["variables"]
+    overrides = M.VARIABLE_OVERRIDES.get((product, instrument), {})
 
     for name in ds.variables:
         if name not in template:
             continue
 
-        attrs = dict(template[name])
+        attrs = {**template[name], **overrides.get(name, {})}
 
         if "flag_values" in attrs:
             attrs["flag_values"] = np.int8(attrs["flag_values"])

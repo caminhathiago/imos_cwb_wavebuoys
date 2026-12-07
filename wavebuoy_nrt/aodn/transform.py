@@ -4,6 +4,8 @@ Bulk:      waves table  time, lat, lon, hsig, tp, tm, dp, dpspr, dm, dmspr, [hma
                         waves_qc, [position_qc]
            temp table   time, sst, surface_temp_qc            (own time axis: TIME_TEMP)
 Spectral:  time, lat, lon, frequency (list), a1, b1, a2, b2, energy (lists), [position_qc]
+           from raw_data/frequencyData: Sofar embedded; Datawell (written by datawell-raw when
+           AUSWAVES_DATAWELL_SPECTRA is on; a1..b2 already in the Sofar convention)
 
 Sources (flexible, see SOFAR_SOURCE): AODN gets Sofar *embedded* records only. Temperature:
 Spotter surfaceTemp, else the smart-mooring sensor at position 1 (as AusWaves and the current
@@ -257,14 +259,21 @@ def drop_without_position(tables: Tables) -> int:
 
 
 # =============================================================================
-# spectral (Sofar only)
+# spectral
 # =============================================================================
 
 
-def sofar_spectral(
-    storage: AusWavesStorage, site: Site, days: list, start: pd.Timestamp
+def _spectral(
+    storage: AusWavesStorage,
+    site: Site,
+    days: list,
+    start: pd.Timestamp,
+    source: str | None,
+    bulk_stream: str,
 ) -> Tables:
-    raw = load_raw(storage, site.region, site.name, "frequencyData", SOFAR_SOURCE, days)
+    """frequencyData of `source` -> one row per spectrum; position_qc from the bulk record of
+    the same time (`bulk_stream`, same source)."""
+    raw = load_raw(storage, site.region, site.name, "frequencyData", source, days)
     out = Tables()
 
     if raw.empty:
@@ -296,7 +305,7 @@ def sofar_spectral(
     spec = pd.DataFrame(rows)
 
     if not site.is_drifter:  # position flag of the bulk record of the same spectrum
-        w = _with_qc(storage, site, "waves", SOFAR_SOURCE, days)
+        w = _with_qc(storage, site, bulk_stream, source, days)
         flags = (
             w.set_index("time")["position_qc"]
             if (not w.empty and "position_qc" in w)
@@ -310,4 +319,17 @@ def sofar_spectral(
     return out
 
 
-SPECTRAL = {"sofar": sofar_spectral}
+def sofar_spectral(
+    storage: AusWavesStorage, site: Site, days: list, start: pd.Timestamp
+) -> Tables:
+    return _spectral(storage, site, days, start, SOFAR_SOURCE, "waves")
+
+
+def datawell_spectral(
+    storage: AusWavesStorage, site: Site, days: list, start: pd.Timestamp
+) -> Tables:
+    # 0xF20 and 0xF25 share their times; position_qc is in the 0xF25 qc file
+    return _spectral(storage, site, days, start, None, "0xF25")
+
+
+SPECTRAL = {"sofar": sofar_spectral, "datawell": datawell_spectral}

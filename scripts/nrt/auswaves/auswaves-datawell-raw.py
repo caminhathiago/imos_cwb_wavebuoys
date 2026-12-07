@@ -16,12 +16,18 @@ Per site, in order:
              missing or its size differs (the current month's files grow every 30 min);
              unchanged files only get their local copy repaired if missing;
   LOAD       raw_data/YYYY/MM/<file name as on the receiver> -- S3 first, then local;
+  SPECTRA    only when AUSWAVES_DATAWELL_SPECTRA = 1 (.env) or --spectra: the spectra of the
+             same period (from the receiver files just read: 0xF20 energy, 0xF21 direction /
+             spread, 0xF28 m2 / n2, 0xF80 position) in the Sofar frequencyData layout and
+             direction convention (ingest/sources/datawell.frequency_data), merged into
+             raw_data/frequencyData/YYYY/MM/<name>_YYYYMMDD.csv (one file per UTC day; rows
+             already archived are kept) -- S3 first, then local;
   report     one status line per site in the run log.
 
 Alerts (time gap + radius from the newest 0xF80 fix) are checked by auswaves-alerts.py.
 
 Usage: python auswaves-datawell-raw.py [-s Site ...] [--dry-run] [--no-email] [--hours 24]
-                                       [--start ISO] [--datawell-path DIR]
+                                       [--start ISO] [--datawell-path DIR] [--spectra]
 """
 
 from __future__ import annotations
@@ -29,8 +35,10 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+import pandas as pd
 
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage, parse_utc
@@ -53,6 +61,13 @@ class CopyPlan:
 
 
 @dataclass
+class SpectraOutcome:
+    days: int = 0  # daily frequencyData files written
+    rows: int = 0  # rows added
+    results: list[WriteResult] = field(default_factory=list)
+
+
+@dataclass
 class CopyOutcome:
     results: list[WriteResult] = field(default_factory=list)
     repaired_local: int = 0
@@ -71,12 +86,16 @@ class CopyOutcome:
 # =============================================================================
 
 
-def plan_months(now: datetime, args, log) -> list[tuple[int, int]]:
-    start = (
+def plan_start(now: datetime, args) -> datetime:
+    return (
         parse_utc(args.start).to_pydatetime()
         if args.start
         else now - timedelta(hours=args.hours)
     )
+
+
+def plan_months(now: datetime, args, log) -> list[tuple[int, int]]:
+    start = plan_start(now, args)
     months = datawell.months_between(start, now)
     log.debug(
         f"months to mirror: {', '.join(f'{y}-{m:02d}' for y, m in months)} (from {start:%Y-%m-%d %H:%M} UTC)"
@@ -177,6 +196,73 @@ def load(storage: AusWavesStorage, plan: CopyPlan, log) -> CopyOutcome:
 
 
 # =============================================================================
+# SPECTRA
+# =============================================================================
+
+
+def build_spectra(
+    files: dict[tuple[int, int], list[Path]], start: datetime
+) -> dict[date, pd.DataFrame]:
+    """{UTC day: frequencyData rows} for the spectra from ``start`` (whole days), from the
+    receiver files already listed for this run."""
+    tables = {code: [] for code in datawell.SPECTRA_CODES}
+
+    for month_files in files.values():
+        for f in month_files:
+            for code in datawell.SPECTRA_CODES:
+                if f"{{{code}}}" in f.name:
+                    tables[code].append(datawell.read_monthly(f, code))
+
+    joined = [
+        pd.concat(tables[c], ignore_index=True) if tables[c] else pd.DataFrame()
+        for c in datawell.SPECTRA_CODES
+    ]
+    spec = datawell.frequency_data(*joined)
+
+    if spec.empty:
+        return {}
+
+    day = spec["timestamp"].str[:10]
+    spec = spec[day >= start.date().isoformat()]
+
+    return {
+        date.fromisoformat(d): g.reset_index(drop=True)
+        for d, g in spec.groupby(spec["timestamp"].str[:10])
+    }
+
+
+def load_spectra(
+    storage: AusWavesStorage, site: Site, daily: dict[date, pd.DataFrame], log
+) -> SpectraOutcome:
+    outcome = SpectraOutcome()
+
+    for day, rows in sorted(daily.items()):
+        relpath = paths.raw_relpath(site.region, site.name, "frequencyData", day, None)
+        result, n = storage.upsert_csv(
+            relpath, rows, ["timestamp", "frequency"], ["timestamp", "frequency"]
+        )
+
+        if result is not None:
+            outcome.results.append(result)
+            outcome.days += 1
+            outcome.rows += n
+
+            for err in result.errors:
+                log.warning(
+                    err,
+                    extra={
+                        "error_type": (
+                            "S3PutFailed"
+                            if err.startswith("S3")
+                            else "LocalWriteFailed"
+                        )
+                    },
+                )
+
+    return outcome
+
+
+# =============================================================================
 # report
 # =============================================================================
 
@@ -202,6 +288,7 @@ def report(
     plan: CopyPlan,
     outcome: CopyOutcome,
     files: dict[tuple[int, int], list[Path]],
+    spectra: SpectraOutcome | None = None,
 ) -> None:
     s3 = (
         "n/a (dry run)"
@@ -219,12 +306,21 @@ def report(
             else ""
         )
         + f" | newest {CONTINUITY_CODE} {newest_record(files)}"
+        + (
+            f" | spectra +{spectra.rows} row(s) in {spectra.days} day file(s)"
+            if spectra is not None
+            else ""
+        )
         + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
     )
 
-    if outcome.s3_failed and outcome.local_failed:
+    results = outcome.results + (spectra.results if spectra is not None else [])
+    s3_failed = any(r.s3_ok is False for r in results)
+    local_failed = any(not r.local_ok for r in results)
+
+    if s3_failed and local_failed:
         status = logs.ERROR
-    elif outcome.s3_failed or outcome.local_failed:
+    elif s3_failed or local_failed:
         status = logs.WARNING
     elif not plan.to_copy:
         status = logs.NO_NEW_DATA
@@ -257,6 +353,11 @@ def parse_args():
         default=None,
         help=f"receiver root (default: {DATAPATH_ENV} in .env)",
     )
+    p.add_argument(
+        "--spectra",
+        action="store_true",
+        help=f"also write raw_data/frequencyData (default: only when {datawell.SPECTRA_ENV}=1)",
+    )
 
     return p.parse_args()
 
@@ -266,6 +367,7 @@ def main(run: logs.RunLog, args) -> None:
     root = local_root(args)
     storage = make_storage(args)
     sites = load_sites(INSTRUMENT, args.metadata_file, args.sites)
+    spectra_on = args.spectra or datawell.spectra_enabled()
     run.header(
         sites=len(sites),
         storage=(
@@ -276,6 +378,11 @@ def main(run: logs.RunLog, args) -> None:
         datawell_path=args.datawell_path
         or os.getenv(DATAPATH_ENV)
         or "from buoys_metadata.csv",
+        spectra=(
+            "on (raw_data/frequencyData)"
+            if spectra_on
+            else f"off ({datawell.SPECTRA_ENV} not set)"
+        ),
     )
 
     def process(site: Site, ctx) -> None:
@@ -291,7 +398,13 @@ def main(run: logs.RunLog, args) -> None:
         ctx.at("transform")
         plan = transform(storage, site, files)
         outcome = load(storage, plan, ctx.at("load"))
-        report(run, site, storage, plan, outcome, files)
+        spectra = None
+
+        if spectra_on:
+            daily = build_spectra(files, plan_start(now, args))
+            spectra = load_spectra(storage, site, daily, ctx.at("spectra"))
+
+        report(run, site, storage, plan, outcome, files, spectra)
 
     for_each_site(run, sites, process)
 

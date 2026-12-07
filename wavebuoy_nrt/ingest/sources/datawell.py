@@ -28,6 +28,7 @@ all others are ``col<n>``. A ``timestamp`` column (ISO, UTC) is added first:
 from __future__ import annotations
 
 import io
+import os
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -232,14 +233,31 @@ def latest_record(
 
 
 def dwr4_frequencies() -> np.ndarray:
-    """DWR4 frequency bins (Datawell manual p. 25; MATLAB process_datawell_realtime_wave_temp_current.m)."""
+    """DWR4 frequency bins (Datawell manual p. 25): 0.025..0.250 Hz by 0.005 (k = 0..45),
+    0.26..0.59 by 0.01 (k = 46..79), 0.62..1.00 by 0.02 (k = 80..99).
+
+    MATLAB (process_datawell_realtime_wave_temp_current.m, Process_Datawell_delayed_mode.m)
+    puts k = 46 in the first segment (0.255 Hz, an uneven 0.25, 0.255, 0.27 step); 0.26 is
+    used here -- Hs integrated from 0xF20 then matches the 0xF25 Hs (median ratio 1.0000).
+    """
     k = np.arange(N_FREQ)
 
     return np.where(
-        k <= 46,
+        k <= 45,
         0.025 + 0.005 * k,
         np.where(k <= 79, -0.20 + 0.010 * k, -0.98 + 0.020 * k),
     )
+
+
+def dwr4_bandwidths() -> np.ndarray:
+    """Width of each DWR4 bin (Hz): half the distance between its neighbours (the bins are
+    unevenly spaced); Hs = 4 sqrt(sum(E df)) then matches the 0xF25 Hs."""
+    f = dwr4_frequencies()
+    df = np.empty_like(f)
+    df[1:-1] = (f[2:] - f[:-2]) / 2
+    df[0], df[-1] = f[1] - f[0], f[-1] - f[-2]
+
+    return df
 
 
 def _block(df: pd.DataFrame, first: int) -> np.ndarray:
@@ -297,3 +315,111 @@ def spectra(
             "dp": np.degrees(pd.to_numeric(f25["dp_rad"], errors="coerce").to_numpy()),
         }
     ).reset_index(drop=True)
+
+
+# =============================================================================
+# frequencyData (Spotter-style spectra written to raw_data by auswaves-datawell-raw.py)
+# =============================================================================
+
+SPECTRA_ENV = "AUSWAVES_DATAWELL_SPECTRA"
+SPECTRA_CODES = ("0xF20", "0xF21", "0xF28", "0xF80")
+SPECTRA_SOURCE = "datawell"  # processing_source column (Sofar: hdr / embedded)
+FREQUENCY_DATA_COLUMNS = [
+    "timestamp",
+    "frequency",
+    "latitude",
+    "longitude",
+    "processing_source",
+    "df",
+    "a1",
+    "b1",
+    "a2",
+    "b2",
+    "varianceDensity",
+    "direction",
+    "directionalSpread",
+]
+
+
+def spectra_enabled() -> bool:
+    """Datawell spectra (raw_data/frequencyData + the AODN spectral product) are built only
+    when AUSWAVES_DATAWELL_SPECTRA = 1 in .env (off in production for now)."""
+    return os.getenv(SPECTRA_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+def frequency_data(
+    f20: pd.DataFrame, f21: pd.DataFrame, f28: pd.DataFrame, f80: pd.DataFrame
+) -> pd.DataFrame:
+    """Spectra in the layout and convention of the Sofar frequencyData files, one row per
+    (time, frequency), for the times present in 0xF20, 0xF21 and 0xF28.
+
+    From the Datawell files (theta = mean direction "from", s = spread, both radians; m2, n2 =
+    second-order moments centred on theta):
+
+      m1 = 1 - s^2/2  (Datawell's spread definition s = sqrt(2 (1 - m1)); clipped at 0)
+      nautical frame (x north, y east, direction "from"; as MATLAB Process_Datawell_*):
+        A1 = m1 cos(theta),  B1 = m1 sin(theta)
+        A2 = m2 cos(2 theta) - n2 sin(2 theta),  B2 = m2 sin(2 theta) + n2 cos(2 theta)
+      Sofar frame (x east, y north, direction of travel; mean direction "from" =
+      270 - atan2(b1, a1)), the one written here:
+        a1 = -B1,  b1 = -A1,  a2 = -A2,  b2 = B2
+
+    varianceDensity = E (m2/Hz); df = dwr4_bandwidths(); direction / directionalSpread =
+    theta / s in degrees; latitude / longitude = nearest 0xF80 fix within 30 min (empty if none).
+    """
+    from wavebuoy_nrt.ingest.timematch import nearest_index
+
+    frames = [with_time(x) for x in (f20, f21, f28)]
+
+    if any(f.empty for f in frames):
+        return pd.DataFrame(columns=FREQUENCY_DATA_COLUMNS)
+
+    f20, f21, f28 = (f.set_index("_t") for f in frames)
+    times = f20.index.intersection(f21.index).intersection(f28.index)
+
+    if times.empty:
+        return pd.DataFrame(columns=FREQUENCY_DATA_COLUMNS)
+
+    f20, f21, f28 = (f.loc[times] for f in (f20, f21, f28))
+    energy = _block(f20, 4)
+    theta, s = _block(f21, 4), _block(f21, 104)
+    m2, n2 = _block(f28, 4), _block(f28, 104)
+
+    m1 = np.clip(1 - s**2 / 2, 0, None)
+    a1_n, b1_n = m1 * np.cos(theta), m1 * np.sin(theta)
+    a2_n = m2 * np.cos(2 * theta) - n2 * np.sin(2 * theta)
+    b2_n = m2 * np.sin(2 * theta) + n2 * np.cos(2 * theta)
+    a1, b1, a2, b2 = -b1_n, -a1_n, -a2_n, b2_n
+
+    lat = lon = np.full(len(times), np.nan)
+    gps = with_time(f80)
+
+    if not gps.empty:
+        idx = nearest_index(pd.Series(times), gps["_t"])
+        ok = idx >= 0
+        lat_all = np.rad2deg(pd.to_numeric(gps["lat_rad"], errors="coerce").to_numpy())
+        lon_all = np.rad2deg(pd.to_numeric(gps["lon_rad"], errors="coerce").to_numpy())
+        lat = np.where(ok, lat_all[np.maximum(idx, 0)], np.nan)
+        lon = np.where(ok, lon_all[np.maximum(idx, 0)], np.nan)
+
+    n_t, n_f = len(times), N_FREQ
+    stamps = pd.DatetimeIndex(times).strftime("%Y-%m-%dT%H:%M:%S.000Z").to_numpy()
+
+    return pd.DataFrame(
+        {
+            "timestamp": np.repeat(stamps, n_f),
+            "frequency": np.tile(np.round(dwr4_frequencies(), 3), n_t),
+            "latitude": np.repeat(np.round(lat, 5), n_f),
+            "longitude": np.repeat(np.round(lon, 5), n_f),
+            "processing_source": SPECTRA_SOURCE,
+            "df": np.tile(np.round(dwr4_bandwidths(), 4), n_t),
+            "a1": np.round(a1, 6).ravel(),
+            "b1": np.round(b1, 6).ravel(),
+            "a2": np.round(a2, 6).ravel(),
+            "b2": np.round(b2, 6).ravel(),
+            "varianceDensity": np.round(energy, 9).ravel(),
+            "direction": np.round(np.rad2deg(theta), 3).ravel(),
+            "directionalSpread": np.round(np.rad2deg(s), 3).ravel(),
+        },
+        columns=FREQUENCY_DATA_COLUMNS,
+    )

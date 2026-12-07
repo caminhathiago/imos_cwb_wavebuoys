@@ -22,7 +22,8 @@ Per site, in order:
              netcdf_products_report.csv updated once per run;
   report     one status line per site.
 
-Products: bulk (Sofar, Datawell, OMC), spectral (Sofar). Data before 18:00 site-local on the
+Products: bulk (Sofar, Datawell, OMC), spectral (Sofar; Datawell only when
+AUSWAVES_DATAWELL_SPECTRA=1). Data before 18:00 site-local on the
 first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. The FTP push to AODN
 is the next step of the AODN task (aodn-ftp-push.py).
 
@@ -48,11 +49,22 @@ from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage, parse_u
 from wavebuoy_nrt.core.metadata import Site, load_sites
 from wavebuoy_nrt.core.ops import for_each_site, run_script
 from wavebuoy_nrt.core.storage import AusWavesStorage
+from wavebuoy_nrt.ingest.sources import datawell
 from wavebuoy_nrt.qc import qc
 
 SCRIPT = "aodn-netcdf"
 INSTRUMENTS = ("sofar", "datawell", "omc")
 PRODUCTS = {"bulk": T.BULK, "spectral": T.SPECTRAL}
+
+
+def builds(product: str, site: Site) -> bool:
+    """Whether `product` is built for this site (Datawell spectra: AUSWAVES_DATAWELL_SPECTRA)."""
+    if product == "spectral" and site.type == "datawell":
+        return datawell.spectra_enabled()
+
+    return site.type in PRODUCTS[product]
+
+
 REFRESH = timedelta(hours=48)
 FIRST_STREAM = {
     "sofar": ("waves", T.SOFAR_SOURCE),
@@ -219,7 +231,10 @@ def build_month(
         else D.spectral_dataset(tables.waves)
     )
     ds = D.assign_attributes(
-        ds, product, M.global_attributes(site, dep, product, watch_circle_attr(site))
+        ds,
+        product,
+        M.global_attributes(site, dep, product, watch_circle_attr(site)),
+        site.type,
     )
     name = M.file_name(product, site, dep, month)
     fp = D.fingerprint(ds)
@@ -360,7 +375,7 @@ def main(run: logs.RunLog, args) -> None:
             return
 
         parts, written, rows = [], 0, []
-        products = [p for p in args.products if site.type in PRODUCTS[p]]
+        products = [p for p in args.products if builds(p, site)]
 
         for product in products:
             start, months = plan_months(

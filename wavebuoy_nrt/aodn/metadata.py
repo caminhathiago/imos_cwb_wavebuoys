@@ -219,6 +219,16 @@ def file_name(product: str, site: Site, dep: Deployment, month: pd.Period) -> st
 # =============================================================================
 
 
+# wave_motion_sensor_type (template options: GPS, accelerometer)
+SENSOR_TYPE = {"sofar": "GPS", "omc": "GPS", "datawell": "accelerometer"}
+
+# variable attributes that differ from the template, per (product, instrument)
+VARIABLE_OVERRIDES = {
+    # DWR4 spectra: 0.025-1.0 Hz (template: Spotter 0.03-0.8 Hz)
+    ("spectral", "datawell"): {"FREQUENCY": {"valid_min": 0.025, "valid_max": 1.0}},
+}
+
+
 @lru_cache(maxsize=None)
 def attrs_template(product: str) -> dict:
     name = {"bulk": "bulk_attrs.json", "spectral": "spectral_attrs.json"}[product]
@@ -284,12 +294,15 @@ def global_attributes(
         "platform": "drifter surface buoy" if drifter else "moored surface buoy",
         "references": "http://www.imos.org.au",
         "wave_buoy_type": "directional",
-        "wave_motion_sensor_type": "GPS",
+        "wave_motion_sensor_type": SENSOR_TYPE.get(site.type, "GPS"),
         "disclaimer": 'Data, products and services from IMOS are provided \\"as is\\" without any warranty '
         "as to fitness for a particular purpose.",
         "geospatial_lat_units": "degrees_north",
         "geospatial_lon_units": "degrees_east",
     }
+
+    if site.type != "sofar":  # Spotter only
+        a.pop("spotter_id")
 
     if not drifter and watch_circle_m is not None:
         a["watch_circle"] = int(round(watch_circle_m))
