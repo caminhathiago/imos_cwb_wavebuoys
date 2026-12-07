@@ -159,7 +159,9 @@ def main(run: logs.RunLog, args) -> None:
         if candidate:  # every run: catches up a state that a stopped run did not save
             state_updates[(site.region, site.website_filename)].append(candidate)
 
-        if new.empty and not outcome.flags_updated:
+        if new.empty and not (
+            outcome.flags_updated or outcome.added or outcome.replaced
+        ):
             proc.report_no_new_data(run, site, window)
             return
 

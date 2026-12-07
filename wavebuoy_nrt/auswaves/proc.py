@@ -8,8 +8,11 @@ TRANSFORM (``build_bulk``); everything else is the same for all instruments:
   load_raw_with_qc        raw_data + the QC flags auswaves-qc.py wrote for it (qc/...)
   read_archive            existing daily CSVs (merge target)
   finalise_flags          new rows without a QC flag -> 2 (9 if the value is missing) + warning
-  load_daily_csvs         add new rows and refresh the QF_* fields of the last 48 h --
-                          S3 first, then local
+  load_daily_csvs         add new rows and refresh the QF_* fields of the last 48 h; within
+                          those 48 h an archived row is replaced when the rebuilt series has
+                          another record within 30 min of it instead (e.g. the HDR record of
+                          the hour arrived after its embedded record was archived) and rows
+                          missing from the archive are added -- S3 first, then local
   state_candidate / save_state_updates   buoys_csv_state for the publisher (every run offers
                           each site's newest row; the state only moves forward)
   report / report_no_new_data         per-site status line
@@ -41,6 +44,9 @@ from wavebuoy_nrt.ingest.archive import load_raw
 FIRST_LOOKBACK = timedelta(hours=24)  # sites without any text_archive yet
 FLAG_REFRESH = timedelta(hours=48)  # = auswaves-qc.py re-qualify window
 MAX_DAYS = timedelta(days=31)  # never process more than this in one run
+# an archived row with no record in the rebuilt series is replaced by a rebuilt record
+# that is missing from the archive within this distance (= transform/sofar HDR_COVERAGE)
+REPLACE_WITHIN = timedelta(minutes=30)
 # CSV flag column -> the value it qualifies (no QC flag: 2 if the value exists, else 9)
 FLAG_COLUMNS = {"qf_waves": "hsig", "qf_sst": "sst", "qf_bott_temp": "bott_temp"}
 
@@ -66,6 +72,9 @@ class ProcWindow:
 class LoadOutcome:
     added: int = 0
     flags_updated: int = 0
+    replaced: int = (
+        0  # archived rows removed in favour of another record (see reconcile)
+    )
     results: list[WriteResult] = field(default_factory=list)
 
     @property
@@ -222,6 +231,61 @@ def finalise_flags(rows: pd.DataFrame, window: ProcWindow, log) -> int:
 # =============================================================================
 
 
+def _unix(times: pd.Series) -> np.ndarray:
+    """UTC timestamps -> whole unix seconds (the text_archive row key)."""
+    return (
+        (pd.to_datetime(times, utc=True) - pd.Timestamp(0, tz="UTC"))
+        // pd.Timedelta(seconds=1)
+    ).to_numpy(dtype="int64")
+
+
+def reconcile(
+    rows: pd.DataFrame,
+    days: dict[date, tuple[bytes | None, pd.DataFrame]],
+    window: ProcWindow,
+) -> tuple[set[int], set[int]]:
+    """(unix times to add, unix times to remove) so the archive matches the rebuilt series
+    (``rows``: every record after ``window.rebuild_after``) for that period.
+
+    add     rebuilt records missing from the archive (also older than ``window.after``, e.g.
+            the HDR record of an hour whose embedded record was archived first)
+    remove  archived rows of the period that are not in the rebuilt series but have a rebuilt
+            record within REPLACE_WITHIN: the record chosen for that time instead (an embedded
+            record archived before the HDR record of the hour arrived). Archived rows with no
+            rebuilt record nearby are kept (nothing to replace them with).
+    """
+    if rows.empty:
+        return set(), set()
+
+    rebuilt = np.unique(_unix(rows["time"]))
+    frames = [df for _, df in days.values() if not df.empty]
+    archived = np.array([], dtype="int64")
+
+    if frames:
+        times = pd.concat([df["time"] for df in frames], ignore_index=True)
+        times = times[times > window.rebuild_after]
+        archived = np.unique(_unix(times))
+
+    add = set(np.setdiff1d(rebuilt, archived).tolist())
+    extra = np.setdiff1d(archived, rebuilt)
+
+    if not len(extra):
+        return add, set()
+
+    pos = np.searchsorted(rebuilt, extra)
+    prev_gap = np.where(
+        pos > 0, extra - rebuilt[np.maximum(pos - 1, 0)], np.iinfo("int64").max
+    )
+    next_gap = np.where(
+        pos < len(rebuilt),
+        rebuilt[np.minimum(pos, len(rebuilt) - 1)] - extra,
+        np.iinfo("int64").max,
+    )
+    near = np.minimum(prev_gap, next_gap) <= REPLACE_WITHIN.total_seconds()
+
+    return add, set(extra[near].tolist())
+
+
 def load_daily_csvs(
     storage: AusWavesStorage,
     site: Site,
@@ -231,31 +295,62 @@ def load_daily_csvs(
     log,
 ) -> LoadOutcome:
     """Add the new rows (after ``window.after``) to their daily CSVs and refresh the QF_*
-    fields of the rebuilt older rows (only where a QC flag exists and differs); every other
-    byte of the existing rows is kept."""
+    fields of the rebuilt older rows (only where a QC flag exists and differs). Rows of the
+    rebuilt period are reconciled with the archive (``reconcile``): superseded rows are
+    removed, missing ones added. Every other byte of the existing rows is kept."""
     outcome = LoadOutcome()
-
-    for day, day_rows in writer.split_by_utc_day(rows).items():
-        existing = (
-            archive[day][0]
+    by_day = writer.split_by_utc_day(rows) if not rows.empty else {}
+    days = {
+        day: (
+            archive[day]
             if day in archive
-            else read_text_archive_day(storage, site.region, site.name, day)[0]
+            else read_text_archive_day(storage, site.region, site.name, day)
         )
-        new = day_rows[day_rows["time"] > window.after]
-        old = day_rows[day_rows["time"] <= window.after]
+        for day in by_day
+    }
+    add, drop = reconcile(rows, days, window)
+
+    if drop:
+        log.info(
+            f"{len(drop)} archived row(s) replaced by the record now in the series "
+            f"(e.g. HDR arrived after the embedded record of the hour): "
+            + ", ".join(
+                f"{pd.Timestamp(t, unit='s', tz='UTC'):%Y-%m-%d %H:%M}"
+                for t in sorted(drop)[:10]
+            )
+            + (" ..." if len(drop) > 10 else "")
+        )
+
+    for day, day_rows in by_day.items():
+        existing, parsed = days[day]
+        unix = _unix(day_rows["time"])
+        is_new = (day_rows["time"] > window.after).to_numpy() | np.isin(unix, list(add))
+        new = day_rows[is_new].copy()
+        old = day_rows[~is_new]
+
+        # older rows added now: no QC flag yet -> 2 (finalise_flags only fills new rows)
+        for c in FLAG_COLUMNS:
+            if c in new:
+                new[c] = new[c].fillna(qc.NOT_EVALUATED)
+
         updates = {
             int(r["time"].timestamp()): {
                 c: r[c] for c in FLAG_COLUMNS if c in r and pd.notna(r[c])
             }
             for r in old.to_dict("records")
         }
-        content, n, n_upd = writer.render_daily_csv(new, existing, flag_updates=updates)
+        archived = set(_unix(parsed["time"]).tolist()) if not parsed.empty else set()
+        day_drop = drop & archived
+        content, n, n_upd = writer.render_daily_csv(
+            new, existing, flag_updates=updates, drop=day_drop
+        )
         relpath = paths.text_archive_relpath(site.region, site.name, day)
 
-        if n or n_upd:
+        if n or n_upd or day_drop:
             outcome.results.append(storage.write_bytes(relpath, content))
             outcome.added += n
             outcome.flags_updated += n_upd
+            outcome.replaced += len(day_drop)
         else:
             storage.sync_local(relpath, existing)
 
@@ -401,6 +496,7 @@ def report(
         + " | QF_waves "
         + ("/".join(f"{int(k)}:{v}" for k, v in flags.items()) or "-")
         + f" | flags refreshed: {outcome.flags_updated}"
+        + (f" | replaced: {outcome.replaced}" if outcome.replaced else "")
         + f" | S3 {s3} | local {'FAILED' if outcome.local_failed else 'ok'}"
         + (f" | {extra}" if extra else "")
     )

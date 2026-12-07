@@ -211,14 +211,21 @@ def render_daily_csv(
     new_data: pd.DataFrame,
     existing: bytes | str | None = None,
     flag_updates: dict[int, dict[str, float]] | None = None,
+    drop: set[int] | None = None,
 ) -> tuple[bytes, int, int]:
     """Merge new canonical rows into one day's file content.
 
     Rows already in ``existing`` are kept untouched (same unix time -> existing wins), except
     their QF_* fields when ``flag_updates`` ({unix time: {qf column: flag}}) holds a different
-    flag. Returns (file bytes, rows added, rows whose flags changed).
+    flag, and rows whose unix time is in ``drop`` (replaced by another record, e.g. an
+    embedded record superseded by the HDR record of the same hour), which are removed.
+    Returns (file bytes, rows added, rows whose flags changed).
     """
     rows = _existing_rows(existing)
+
+    for unix in drop or ():
+        rows.pop(unix, None)
+
     updated = 0
 
     for unix, flags in (flag_updates or {}).items():
