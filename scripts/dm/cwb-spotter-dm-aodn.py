@@ -390,6 +390,7 @@ def calculate_spectra_from_displacements(disp: pl.DataFrame,
 
         DEP_LOGGER.info("Gathering computed results from workers")
         spectra_bulk_results = client.gather(futures)
+        spectra_bulk_results = [df for df in spectra_bulk_results if not df.is_empty()]  # chunks fully rejected by displacement QC
 
         DEP_LOGGER.info("Concatenating Dask computed results")
         spectra_bulk_df = pl.concat(spectra_bulk_results)

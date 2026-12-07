@@ -223,6 +223,9 @@ class Spectra:
                 nt_segs = np.delete(nt_segs, rw, axis=1)
                 et_segs = np.delete(et_segs, rw, axis=1)
 
+        else:  # Too much missing/bad data, do not compute spectrum
+            return np.nan, np.nan
+
         # MAKE WINDOW
         win = np.hanning(nfft)
         win = win.reshape((nfft, 1))
@@ -509,9 +512,6 @@ class Spectra:
         #     out['Check'] = Check
         #     out['segments'] = windows
         #     out['segments_used'] = windows - len(rw)
-
-        else:  # Too much missing/bad data, do not compute spectrum
-            out, spectra = np.nan, np.nan
 
         return out, spectra
 
@@ -858,6 +858,10 @@ class Spectra:
                                             data_chunk["x"].item().to_numpy(),
                                             nfft, nover, fs, merge, data_type, info, calculate_waves_partition)
             
+            if not isinstance(out, dict):  # block rejected by displacement QC
+                current_time += chunk_size
+                continue
+
             results["TIME"].append(current_time)
             results["FREQUENCY"].append(spectra["f"])
             results["A1"].append(spectra["a1"])
