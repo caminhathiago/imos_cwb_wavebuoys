@@ -359,6 +359,12 @@ class ncAttrsComposer:
                     
                     general_attributes.update({key:extracted})
 
+        file_content = {"spectral": "wave spectral parameters", "displacements": "wave displacements"}.get(self.parameters_type)
+        if file_content:  # title/abstract extractors use the bulk wording
+            for key in ("title", "abstract"):
+                if isinstance(general_attributes.get(key), str):
+                    general_attributes[key] = general_attributes[key].replace("integral wave parameters", file_content)
+
         if self.parameters_type == "spectral":
 
             for name in dir(ncSpectralAttrsExtractor): 
@@ -402,8 +408,7 @@ class ncWriter:
                 'WATCH_CIRCLE_flag':{"dtype":np.int8}
             }
     
-    ENCODING_ENFORCEMENT_BULK = {"TIME":{"_FillValue":None},
-                            "TIME_TEMP":{"_FillValue":None},
+    ENCODING_ENFORCEMENT_BULK = {"TIME_TEMP":{"_FillValue":None},
                             'WSSH':{"dtype":np.float32},
                             'WPPE':{"dtype":np.float32},
                             'WPFM':{"dtype":np.float32},
@@ -415,7 +420,7 @@ class ncWriter:
                             'WAVE_quality_control':{"dtype":np.int8},
                             'TEMP_quality_control':{"dtype":np.int8},
                             'WATCH_CIRCLE_flag':{"dtype":np.int8},
-                            'TIME':{"dtype":np.float64},
+                            'TIME':{"dtype":np.float64, "_FillValue":None},
                             'LATITUDE':{"dtype":np.float64},
                             'LONGITUDE':{"dtype":np.float64},
                             'timeSeries':{"dtype":np.int16},
@@ -507,12 +512,11 @@ class ncWriter:
         
         elif parameters_type == "bulk":
             
-            encoding = self.ENCODING_ENFORCEMENT_BULK.copy()
-            
-            if "TEMP" not in list(dataset.variables):
-                del encoding["TEMP"]
-                del encoding["TEMP_quality_control"]
-                del encoding["TIME_TEMP"]
+            # set on each variable's own encoding (keeps coordinates/_FillValue removals) and skip absent variables (e.g. no TEMP)
+            for var, enc in self.ENCODING_ENFORCEMENT_BULK.items():
+                if var in dataset.variables:
+                    dataset[var].encoding.update(enc)
+            return None
         
         elif parameters_type == "displacements":
             return self.ENCODING_ENFORCEMENT_DISPLACEMENTS.copy()

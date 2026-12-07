@@ -175,7 +175,9 @@ class WaveBuoyQC():
         QCFlag = np.ones(len(inp), dtype=int)
 
         for i in range(len(inp)):
-            if inp[i] > max_threshold or inp[i] < min_threshold:
+            if pd.isna(inp[i]):  # missing value
+                QCFlag[i] = 9
+            elif inp[i] > max_threshold or inp[i] < min_threshold:
                 if parameter == "WSSH" or parameter == "WPPE":
                     QCFlag[i] = 4
                 else:
@@ -355,7 +357,7 @@ class WaveBuoyQC():
             ])
         )
 
-        df = df.join(rolling, on="time", how="left")
+        df = pl.concat([df, rolling.drop("time")], how="horizontal")  # rolling keeps one row per input row, same order (safe with duplicate times)
 
         df = df.with_columns([
             (pl.col("rolling_mean") + std * pl.col("rolling_std")).alias("Mhi"),
@@ -412,13 +414,14 @@ class WaveBuoyQC():
                 QCFlags.append(2)
             else:
                 if directional:
-                    diff1 = diff2 = abs((data[i] - data[i - 1] + 180) % 360 - 180)
+                    diff1 = (data[i] - data[i - 1] + 180) % 360 - 180
+                    diff2 = (data[i + 1] - data[i] + 180) % 360 - 180
 
                 else:
                     diff1 = data[i] - data[i-1]
                     diff2 = data[i+1] - data[i]
-                
-                if abs(diff1) > roc and abs(diff2) > roc:
+
+                if abs(diff1) > roc and abs(diff2) > roc and diff1 * diff2 < 0:  # out-and-back spike
                     QCFlags.append(4)
                 else:
                     QCFlags.append(1)

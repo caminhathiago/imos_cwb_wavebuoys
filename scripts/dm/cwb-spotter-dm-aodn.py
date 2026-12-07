@@ -251,7 +251,10 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
         DEP_LOGGER.info(f"Extracting drifting periods after reprocessing")
         cp.extract_drifting_periods(spectra_bulk_df, output_path, reprocess=True)
 
-        DEP_LOGGER.info(f"Requalification successful, {out_of_radius_pct}% out of radius (< tolerance = {s.out_of_radius_tolerance}")
+        if out_of_radius_pct < s.out_of_radius_tolerance:
+            DEP_LOGGER.info(f"Requalification successful, {out_of_radius_pct}% out of radius (< tolerance = {s.out_of_radius_tolerance})")
+        else:
+            DEP_LOGGER.warning(f"Requalification still not satisfactory, {out_of_radius_pct}% out of radius (>= tolerance = {s.out_of_radius_tolerance})")
         
 
     p = Plots(site_name=site_buoys_to_process.loc['name'],
@@ -367,7 +370,7 @@ def calculate_spectra_from_displacements(disp: pl.DataFrame,
         disp_dask_chunks = s.generate_dask_chunks(disp_chunks_30m, num_workers)
 
         DEP_LOGGER.info("Initializing Dask client")
-        client = Client()
+        client = Client(n_workers=num_workers)
 
         DEP_LOGGER.info("Scattering chunks to workers")
         scattered_chunks = client.scatter(disp_dask_chunks)
@@ -409,8 +412,9 @@ def calculate_spectra_from_displacements(disp: pl.DataFrame,
             merge,
             'xyz',
             min_samples,
-            info
-        ) 
+            info,
+            calculate_waves_partition
+        )
 
 def split_bulk_partitioned(output_path, spectra_bulk_df:pl.DataFrame) -> pl.DataFrame:
 
@@ -736,7 +740,6 @@ if __name__ == "__main__":
     vargs = args_aodn_processing()
 
     num_workers = max(cpu_count()//2, 1)
-    client = Client(n_workers=num_workers)
   
     imos_logging = IMOSLogging()
     
@@ -752,7 +755,8 @@ if __name__ == "__main__":
     for idx, site in buoys_to_process.iterrows():
         
         start_exec_time = time.time()
-        
+        DEP_LOGGER = None  # not yet created for this deployment
+
         try:
 
             dm_deployment_path, output_path = process_paths(site, vargs.output_path)
@@ -841,11 +845,12 @@ if __name__ == "__main__":
             # all_buoys_to_process.to_csv(os.path.join(region_path, "delayed_mode_buoys_to_process_reports.csv"), index=False)
 
         except Exception as e:
-            DEP_LOGGER.error(str(e), exc_info=True)
             GENERAL_LOGGER.error(str(e), exc_info=True)
-            
+            if DEP_LOGGER is None:  # failed before the deployment log was created
+                continue
+            DEP_LOGGER.error(str(e), exc_info=True)
+
             DEP_LOGGER_file_path = imos_logging.get_log_file_path(logger=DEP_LOGGER)
-            DEP_LOGGER_file_path = DEP_LOGGER.handlers[0].baseFilename
             imos_logging.logging_stop(logger=DEP_LOGGER)
             error_DEP_LOGGER_file_path = imos_logging.rename_log_file_if_error(site_name=site.loc['name'],
                                                                         file_path=DEP_LOGGER_file_path,

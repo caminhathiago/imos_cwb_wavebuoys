@@ -51,8 +51,8 @@ def args_aodn_processing():
                         help="path to displacements csv to be used.",
                         required=False)
 
-    parser.add_argument('-dqc', '--displacements-qc', dest='displacements_qc', action='store_false',
-                    help="Enable qualification of raw diplacements before spectra calculations")
+    parser.add_argument('-ndqc', '--no-displacements-qc', dest='displacements_qc', action='store_false',
+                    help="Disable qualification of raw diplacements before spectra calculations (enabled by default)")
 
     parser.add_argument('-emc', '--enable-median-center', dest='enable_median_center', action='store_true',
                             help="Whether to use median center of deployment for watch circle calculations instead of DeployLat/DeployLon from metadata.")
