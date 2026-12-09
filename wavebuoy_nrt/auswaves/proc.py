@@ -62,6 +62,8 @@ class ProcWindow:
     rebuild_after: pd.Timestamp | None = (
         None  # rows after this are rebuilt (flag refresh)
     )
+    # --rebuild-from: archived rows after this are replaced by the rebuilt series
+    replace_after: pd.Timestamp | None = None
 
     def __post_init__(self):
         if self.rebuild_after is None:
@@ -106,16 +108,24 @@ def plan_processing_window(
     after_arg: str | None,
     log,
     refresh_flags_from: str | None = None,
+    rebuild_from: str | None = None,
 ) -> ProcWindow:
     """Records after the newest archived row (no archive -> last 24 h; --after overrides).
 
     QC flags of the rows already archived are refreshed for the last 48 h, or from
     ``refresh_flags_from`` (--refresh-flags-from, e.g. after re-running auswaves-qc.py
     over an older period) if that is earlier.
+
+    ``rebuild_from`` (--rebuild-from, e.g. after a raw_data backfill --replace): every row
+    from that time on is rebuilt from raw_data and replaces the archived rows (values too).
     """
     last = latest_text_archive_time(storage, site.region, site.name, now.date())
+    replace_after = None
 
-    if after_arg:
+    if rebuild_from:
+        after = replace_after = parse_utc(rebuild_from) - pd.Timedelta(seconds=1)
+        refresh_flags_from = str(after)
+    elif after_arg:
         after = parse_utc(after_arg)
     elif last is not None:
         after = last
@@ -143,7 +153,7 @@ def plan_processing_window(
         f"refreshing QC flags after {rebuild_after}"
     )
 
-    return ProcWindow(after, start, last, rebuild_after)
+    return ProcWindow(after, start, last, rebuild_after, replace_after)
 
 
 # =============================================================================
@@ -309,8 +319,28 @@ def load_daily_csvs(
         for day in by_day
     }
     add, drop = reconcile(rows, days, window)
+    rebuilt = 0
 
-    if drop:
+    if window.replace_after is not None and not rows.empty:
+        # --rebuild-from: every archived row after replace_after is dropped (also on days
+        # without rebuilt rows) and the rebuilt rows (all "new") are written instead
+        for day, archived_day in archive.items():
+            days.setdefault(day, archived_day)
+            by_day.setdefault(day, rows.iloc[0:0])
+
+        replaced = {
+            int(t)
+            for _, parsed in days.values()
+            if not parsed.empty
+            for t in _unix(parsed["time"][parsed["time"] > window.replace_after])
+        }
+        rebuilt = len(replaced)
+        log.info(
+            f"rebuild: {rebuilt} archived row(s) after {window.replace_after} replaced"
+        )
+        drop = drop | replaced
+
+    if drop and not rebuilt:
         log.info(
             f"{len(drop)} archived row(s) replaced by the record now in the series "
             f"(e.g. HDR arrived after the embedded record of the hour): "
