@@ -19,9 +19,9 @@ Per site, in order:
   SPECTRA    only when AUSWAVES_DATAWELL_SPECTRA = 1 (.env) or --spectra: the spectra of the
              same period (from the receiver files just read: 0xF20 energy, 0xF21 direction /
              spread, 0xF28 m2 / n2, 0xF80 position) in the Sofar frequencyData layout and
-             direction convention (ingest/sources/datawell.frequency_data), merged into
-             raw_data/frequencyData/YYYY/MM/<name>_YYYYMMDD.csv (one file per UTC day; rows
-             already archived are kept) -- S3 first, then local;
+             direction convention (ingest/sources/datawell.frequency_data) + datawell_name,
+             merged into raw_data/frequencyData/YYYY/MM/<name>_YYYYMMDD.csv (one file per
+             UTC day; rows already archived are kept) -- S3 first, then local;
   report     one status line per site in the run log.
 
 Alerts (time gap + radius from the newest 0xF80 fix) are checked by auswaves-alerts.py.
@@ -201,10 +201,11 @@ def load(storage: AusWavesStorage, plan: CopyPlan, log) -> CopyOutcome:
 
 
 def build_spectra(
-    files: dict[tuple[int, int], list[Path]], start: datetime
+    files: dict[tuple[int, int], list[Path]], start: datetime, datawell_name: str
 ) -> dict[date, pd.DataFrame]:
     """{UTC day: frequencyData rows} for the spectra from ``start`` (whole days), from the
-    receiver files already listed for this run."""
+    receiver files already listed for this run, + datawell_name. (The mirrored receiver
+    files stay byte-for-byte copies: their file names carry the datawell_name.)"""
     tables = {code: [] for code in datawell.SPECTRA_CODES}
 
     for month_files in files.values():
@@ -223,7 +224,7 @@ def build_spectra(
         return {}
 
     day = spec["timestamp"].str[:10]
-    spec = spec[day >= start.date().isoformat()]
+    spec = spec[day >= start.date().isoformat()].assign(datawell_name=datawell_name)
 
     return {
         date.fromisoformat(d): g.reset_index(drop=True)
@@ -401,7 +402,7 @@ def main(run: logs.RunLog, args) -> None:
         spectra = None
 
         if spectra_on:
-            daily = build_spectra(files, plan_start(now, args))
+            daily = build_spectra(files, plan_start(now, args), site.datawell_name)
             spectra = load_spectra(storage, site, daily, ctx.at("spectra"))
 
         report(run, site, storage, plan, outcome, files, spectra)

@@ -44,6 +44,7 @@ INSTRUMENT = "sofar"
 OVERLAP = timedelta(hours=24)  # re-fetch window before the newest archived record
 FIRST_LOOKBACK = timedelta(hours=24)  # sites without any raw history
 MAX_BACKFILL = timedelta(days=31)  # never request more than this in one run
+ID_COLUMN = "spotter_id"  # added to every raw table
 
 
 # =============================================================================
@@ -148,12 +149,9 @@ def extract(site: Site, window: FetchWindow, log) -> SofarRaw:
 # =============================================================================
 
 
-def transform(
-    data: SofarRaw, now: datetime, spotter_id: str, before: datetime | None = None
-) -> list[RawTable]:
+def transform(data: SofarRaw, now: datetime, spotter_id: str) -> list[RawTable]:
     """API records -> tables (original column names; spectra/partitions in long format)
-    + spotter_id; ``before``: drop records at or after it (backfill windows are end-exclusive).
-    """
+    + spotter_id."""
     tables = [
         RawTable(stream, tabulate_stream(stream, data.wave_streams[stream]))
         for stream in STREAM_FLAGS
@@ -172,13 +170,8 @@ def transform(
     tables.append(RawTable("system", system, sourced=False, time_col="reported_at"))
 
     for t in tables:
-        if t.df.empty:
-            continue
-
-        if before is not None:
-            t.df = t.df[pd.to_datetime(t.df[t.time_col], utc=True) < before]
-
-        t.df = t.df.assign(**{ID_COLUMN: spotter_id})
+        if not t.df.empty:
+            t.df = t.df.assign(**{ID_COLUMN: spotter_id})
 
     return tables
 
@@ -311,7 +304,7 @@ def main(run: logs.RunLog, args) -> None:
         window = plan_fetch_window(storage, site, now, args, ctx.at("plan"))
         data = extract(site, window, ctx.at("extract"))
         ctx.at("transform")
-        tables = transform(data, now)
+        tables = transform(data, now, site.serial)
         outcome = load(storage, site, tables, ctx.at("load"))
         report(run, site, storage, outcome, newest_data_time(tables, window))
 

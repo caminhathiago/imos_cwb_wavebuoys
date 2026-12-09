@@ -2,7 +2,8 @@
 
 Per site, in order:
   EXTRACT    OMC PortWeather API, observed waves for the last day (from_utc=-P1D);
-  TRANSFORM  none needed -- the API table is archived as is (original column names);
+  TRANSFORM  the API table as is (original column names) + omc_buoy_id (the OMC buoy
+             the records were fetched for);
   LOAD       raw_data/waves/YYYY/MM/<site>_YYYYMMDD.csv (no hdr/embedded level);
              records already archived are skipped -- S3 first, then local;
   report     one status line per site in the run log.
@@ -30,6 +31,7 @@ SCRIPT = "auswaves-omc-raw"
 INSTRUMENT = "omc"
 STREAM = "waves"
 TIME_COL = "time"
+ID_COLUMN = "omc_buoy_id"  # added to the raw table
 
 
 # =============================================================================
@@ -144,6 +146,10 @@ def main(run: logs.RunLog, args) -> None:
 
     def process(site: Site, ctx) -> None:
         waves = extract(client, site, args.from_utc, ctx.at("extract"))
+
+        if not waves.empty:  # TRANSFORM
+            waves = waves.assign(**{ID_COLUMN: site.serial})
+
         outcome = load(storage, site, waves, ctx.at("load"))
         report(run, site, storage, waves, outcome)
 
