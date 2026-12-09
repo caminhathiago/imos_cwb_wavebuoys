@@ -208,7 +208,7 @@ class AusWavesStorage:
         self, relpath: str, data: bytes, content_type: str = "text/csv"
     ) -> WriteResult:
         """S3 only, no local copy: for writers that are not the machine keeping the local
-        copies (the metadata editor on people's computers; the VM pulls the change).
+        copies (AusWaves Admin on people's computers; the VM pulls the change).
         Dry run (no S3): the local copy instead."""
         if self.s3 is None:
             return self.write_bytes(relpath, data, content_type)

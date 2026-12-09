@@ -13,7 +13,7 @@ Per region with state files, in order:
              (see buoys_csv.py); every other byte is kept;
   LOAD       S3 first, then the local backup (also when unchanged but the backup is missing);
              nothing to update: the local backup is still refreshed if S3 differs (edits
-             made with the metadata editor go to S3 only);
+             made with AusWaves Admin go to S3 only);
   report     one status line per region; site labels missing from the file are warnings.
 
 Usage: python auswaves-buoys-csv-publish.py [--regions wawaves ...] [--seed-dir DIR]
@@ -162,10 +162,10 @@ def load(
         and current.origin != "local backup"
     ):
         # nothing new from the buoys: still keep the local copy (the website file) in
-        # step with S3, e.g. after an edit made with the metadata editor (S3 only)
+        # step with S3, e.g. after an edit made with AusWaves Admin (S3 only)
         if storage.sync_local(target.relpath, current.content):
             log.info(
-                "local copy updated from S3 (changed on S3 only, e.g. by the editor)"
+                "local copy updated from S3 (changed on S3 only, e.g. by AusWaves Admin)"
             )
 
         return None

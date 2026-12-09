@@ -7,7 +7,7 @@ Rules:
     DeployLat / DeployLon (4 decimals); drifters keep the publisher's live position;
   * save: refused while a chain is running; every changed file is checked for changes since
     it was loaded before anything is written; each file is backed up, then written; every
-    changed cell goes to editor_history/changelog.csv.
+    changed cell goes to admin_history/changelog.csv.
 """
 
 from __future__ import annotations
@@ -22,9 +22,9 @@ from wavebuoy_nrt.auswaves.buoys_csv import read_states
 from wavebuoy_nrt.core import paths, regions
 from wavebuoy_nrt.core.chains import running_chains
 from wavebuoy_nrt.core.storage import AusWavesStorage
-from wavebuoy_nrt.editor import qcconfig
-from wavebuoy_nrt.editor.csvtable import CsvTable
-from wavebuoy_nrt.editor.fields import (
+from wavebuoy_nrt.admin import qcconfig
+from wavebuoy_nrt.admin.csvtable import CsvTable
+from wavebuoy_nrt.admin.fields import (
     FIELDS,
     WEBSITE_POSITION,
     check,
@@ -33,7 +33,7 @@ from wavebuoy_nrt.editor.fields import (
     number,
     same,
 )
-from wavebuoy_nrt.editor.stores import (
+from wavebuoy_nrt.admin.stores import (
     AusWavesFileStore,
     Conflict,
     LocalFileStore,
@@ -130,7 +130,7 @@ class EditSession:
         metadata_store: LocalFileStore | AusWavesFileStore,
         storage: AusWavesStorage,
         local_root: Path,
-        qc_store: LocalFileStore | None = None,
+        qc_store: LocalFileStore | AusWavesFileStore | None = None,
     ):
         self.storage = storage
         self.local_root = local_root
@@ -150,6 +150,7 @@ class EditSession:
         self.positions: dict[str, Position] = {}
         self._auto: set[tuple[str, str, str]] = set()
         self._qc_checked: dict[tuple[int, int], str | None] = {}
+        self._qc_keep: set[int] = set()  # new configs kept although no site uses them
 
     # ------------------------------------------------------------------ load
     def load(self, positions: bool = True) -> None:
@@ -157,6 +158,7 @@ class EditSession:
             doc.load()
 
         self._auto.clear()
+        self._qc_keep.clear()
 
         if positions:
             self.positions = self._latest_positions()
@@ -384,10 +386,11 @@ class EditSession:
         self.prune_new_qc()
 
     def apply_qc(
-        self, name: str, cells: dict[str, dict[str, str]], text: str
+        self, names: list[str], cells: dict[str, dict[str, str]], text: str
     ) -> tuple[int, bool]:
-        """Tweaked config for one site: an equal existing config is reused, else a new
-        config is added (next id). Returns (config_id, created)."""
+        """Config with these values for the given sites (any number, also none): an
+        equal existing config is reused, else a new config is added (next id); a new
+        config no site uses yet is kept until saved. Returns (config_id, created)."""
         table = self.qc.table
         config_id = qcconfig.find_equal(table, cells)
         created = config_id is None
@@ -395,17 +398,28 @@ class EditSession:
         if created:
             config_id = qcconfig.add_config(table, cells, text)
 
-        self.set_qc_config(name, config_id)
+            if not names:
+                self._qc_keep.add(config_id)
+
+        for name in names:
+            self.set(METADATA, name, "qc_config_id", str(config_id))
+
+        self.prune_new_qc()
 
         return config_id, created
 
     def prune_new_qc(self) -> None:
-        """Drop configs added in this session that no site uses any more."""
+        """Drop configs added in this session that no site uses any more (except
+        those created on purpose without sites)."""
         if not self.qc:
             return
 
         for cid in self.qc_ids():
-            if self.qc_is_new(cid) and not self.sites_using(cid):
+            if (
+                self.qc_is_new(cid)
+                and cid not in self._qc_keep
+                and not self.sites_using(cid)
+            ):
                 qcconfig.remove_config(self.qc.table, cid)
 
     def _new_qc_errors(self) -> dict[int, str | None]:
@@ -566,6 +580,7 @@ class EditSession:
             doc.discard()
 
         self._auto.clear()
+        self._qc_keep.clear()
 
     # ------------------------------------------------------------------ save
     def save(self, user: str, force: bool = False) -> SaveReport:

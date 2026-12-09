@@ -1,4 +1,4 @@
-"""The columns the editor shows: label, kind of widget, checks, and how a value is
+"""The columns AusWaves Admin shows: label, kind of widget, checks, and how a value is
 written back to its cell.
 
 Both files are plain comma-separated text read by splitting on commas (the publisher,
@@ -222,7 +222,7 @@ WEBSITE_POSITION = {"DeployLat": "Latitude", "DeployLon": "Longitude"}
 FIELDS = {
     "metadata": {f.column: f for f in METADATA_FIELDS},
     "website": {f.column: f for f in WEBSITE_FIELDS},
-    "qc": {},  # filled by editor/qcconfig.py
+    "qc": {},  # filled by admin/qcconfig.py
 }
 
 

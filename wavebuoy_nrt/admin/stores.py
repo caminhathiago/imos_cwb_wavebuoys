@@ -1,10 +1,11 @@
-"""Where the editor reads and writes a file, with a "changed since loaded" check and a
+"""Where AusWaves Admin reads and writes a file, with a "changed since loaded" check and a
 backup of the version it replaces.
 
-* LocalFileStore     a local or network file (qc_config on IRDS; buoys_metadata for
-                     tests); backups under <local root>/editor_history/<history>/.
-* AusWavesFileStore  a file under the AusWaves prefix (buoys_metadata, buoys_<region>.csv):
-                     read from and written to S3 only, backups under editor_history/ on S3.
+* LocalFileStore     a local or network file (qc_config / buoys_metadata outside S3, e.g.
+                     tests); backups under <local root>/admin_history/<history>/.
+* AusWavesFileStore  a file under the AusWaves prefix (buoys_metadata, qc_config,
+                     buoys_<region>.csv):
+                     read from and written to S3 only, backups under admin_history/ on S3.
                      The local copies belong to the VM, which pulls the changes at its next
                      chain run (metadata: core/metadata.py; website files: the publisher).
                      --dry-run (no S3): the local copies instead (tests).
@@ -24,7 +25,7 @@ import pandas as pd
 from wavebuoy_nrt.core import paths
 from wavebuoy_nrt.core.storage import AusWavesStorage, atomic_write_bytes
 
-HISTORY = "editor_history"
+HISTORY = "admin_history"
 CHANGELOG = f"{HISTORY}/changelog.csv"
 CHANGELOG_COLUMNS = ["time", "user", "file", "site", "column", "old", "new"]
 
@@ -43,7 +44,7 @@ class LocalFileStore:
     def __init__(self, path: Path, local_root: Path, history: str = "metadata"):
         self.path = Path(path)
         self.local_root = local_root
-        self.history = history  # backups under <local root>/editor_history/<history>/
+        self.history = history  # backups under <local root>/admin_history/<history>/
 
     @property
     def label(self) -> str:
@@ -80,9 +81,12 @@ class LocalFileStore:
 
 class AusWavesFileStore:
 
-    def __init__(self, storage: AusWavesStorage, relpath: str):
+    def __init__(
+        self, storage: AusWavesStorage, relpath: str, history: str | None = None
+    ):
         self.storage = storage
         self.relpath = relpath
+        self.history = history  # backup folder under admin_history/ (None: see save)
 
     @property
     def label(self) -> str:
@@ -111,8 +115,12 @@ class AusWavesFileStore:
 
     def save(self, new: bytes, old: bytes, user: str) -> list[str]:
         p = PurePosixPath(self.relpath)
-        # a file at the prefix root (buoys_metadata) -> editor_history/metadata/
-        folder = "metadata" if str(p.parent) in ("", ".") else p.parent
+        # history given (qc_config) -> admin_history/<history>/; else a file at the
+        # prefix root (buoys_metadata) -> admin_history/metadata/, else its own folder
+        if self.history:
+            folder = self.history
+        else:
+            folder = "metadata" if str(p.parent) in ("", ".") else p.parent
         backup = f"{HISTORY}/{folder}/{p.stem}_{_stamp(user)}{p.suffix}"
         result = self.storage.write_s3(backup, old)
 
@@ -123,7 +131,7 @@ class AusWavesFileStore:
 
 
 def append_changelog(storage: AusWavesStorage, rows: list[dict]) -> list[str]:
-    """One line per changed cell in editor_history/changelog.csv (S3 only)."""
+    """One line per changed cell in admin_history/changelog.csv (S3 only)."""
     if not rows:
         return []
 

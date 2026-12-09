@@ -1,6 +1,6 @@
-# Desktop tools (not needed by the NRT chains): scripts/tools/buoys-metadata-editor.py
+# Desktop tools (not needed by the NRT chains): scripts/tools/auswaves-admin.py (AusWaves Admin)
 nicegui
-# own window for the editor (the packaged .exe)
+# own window for AusWaves Admin (the packaged .exe)
 pywebview
-# building AusWavesEditor.exe: scripts/tools/build-editor-exe.py
+# building AusWavesAdmin.exe: scripts/tools/build-auswaves-admin-exe.py
 pyinstaller

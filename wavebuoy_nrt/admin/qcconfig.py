@@ -1,4 +1,4 @@
-"""qc_config.csv in the editor: read a config, compare, and add a tweaked copy.
+"""qc_config.csv in AusWaves Admin: read a config, compare, and add a tweaked copy.
 
 One config (``config_id``) = one row per parameter (+ the WATCH_CIRCLE row), shared by
 every site whose buoys_metadata ``qc_config_id`` points to it. A config is never changed
@@ -6,7 +6,7 @@ in place: tweaks for a site become a new config (next id, own description), unle
 tweaked values equal an existing config, which is then reused.
 
 New configs are checked with the QC pipeline's own loader (qc.load_qc_config), so the
-editor cannot write a config the QC step would reject.
+admin tool cannot write a config the QC step would reject.
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from wavebuoy_nrt.editor.csvtable import CsvTable
-from wavebuoy_nrt.editor.fields import FIELDS, Field, number
+from wavebuoy_nrt.admin.csvtable import CsvTable
+from wavebuoy_nrt.admin.fields import FIELDS, Field, number
 
 KEY = "id"  # unique row id of the file
 WATCH_CIRCLE = "WATCH_CIRCLE"
