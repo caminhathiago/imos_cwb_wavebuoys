@@ -152,10 +152,24 @@ class QcConfig:
 
 
 QC_CONFIG_ENV = "AUSWAVES_QC_CONFIG"
+QC_CONFIG_S3_ENV = "AUSWAVES_QC_CONFIG_S3"
 
 
 def default_qc_config_file() -> Path:
-    """AUSWAVES_QC_CONFIG if set (e.g. the dev config while testing), else METADATA_PATH/qc_config.csv."""
+    """The qc config file the pipelines read, first match of:
+
+    AUSWAVES_QC_CONFIG_S3  path under the S3 prefix (e.g. qc_config_dev.csv): the S3 copy
+                           is the master, mirrored to <local root>/<path> like
+                           buoys_metadata (core/metadata.py); S3 down -> last local copy
+    AUSWAVES_QC_CONFIG     a local / network file
+    METADATA_PATH/qc_config.csv
+    """
+    s3_relpath = (os.getenv(QC_CONFIG_S3_ENV) or "").strip().strip("/")
+
+    if s3_relpath:
+        from wavebuoy_nrt.core.metadata import _mirror_from_s3
+
+        return _mirror_from_s3(s3_relpath, what="qc config")
 
     if os.getenv(QC_CONFIG_ENV):
         return Path(os.environ[QC_CONFIG_ENV])
@@ -164,7 +178,7 @@ def default_qc_config_file() -> Path:
 
     if not base:
         raise EnvironmentError(
-            f"neither {QC_CONFIG_ENV} nor METADATA_PATH is set (see .env)"
+            f"none of {QC_CONFIG_S3_ENV}, {QC_CONFIG_ENV}, METADATA_PATH is set (see .env)"
         )
 
     return Path(base) / "qc_config.csv"

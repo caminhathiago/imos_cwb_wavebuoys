@@ -23,8 +23,8 @@ Per site (Sofar, Datawell and OMC sites of buoys_metadata.csv), in order:
              S3 first, then local;
   report     one status line per site in the run log.
 
-The qc config file is AUSWAVES_QC_CONFIG (.env), else METADATA_PATH/qc_config.csv;
---qc-config overrides both.
+The qc config file is AUSWAVES_QC_CONFIG_S3 (.env; S3 master mirrored to the local root),
+else AUSWAVES_QC_CONFIG, else METADATA_PATH/qc_config.csv; --qc-config overrides them.
 
 Usage: python auswaves-qc.py [-s Site ...] [--instruments sofar datawell omc] [--hours 48]
                              [--start ISO --end ISO] [--qc-config FILE] [--dry-run] [--no-email]
@@ -349,7 +349,8 @@ def parse_args():
     p.add_argument(
         "--qc-config",
         default=None,
-        help=f"qc_config csv (default: {qc.QC_CONFIG_ENV}, else METADATA_PATH/qc_config.csv)",
+        help=f"qc_config csv (default: {qc.QC_CONFIG_S3_ENV}, else {qc.QC_CONFIG_ENV}, "
+        "else METADATA_PATH/qc_config.csv)",
     )
     args = p.parse_args()
     args.qc_config = str(args.qc_config or qc.default_qc_config_file())

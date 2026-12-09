@@ -56,7 +56,7 @@ def metadata_source(log=None) -> Path:
     AUSWAVES_METADATA_S3 set (path under the S3 prefix, e.g. buoys_metadata_dev.csv): the
     S3 copy is the master -- it is read and mirrored to <local root>/<path> (written only
     when it differs), and that local copy is returned; if S3 cannot be read, the last local
-    copy is used (warning). Edits made with the metadata editor (S3 only) reach the VM this
+    copy is used (warning). Edits made with AusWaves Admin (S3 only) reach the VM this
     way. Not set: default_metadata_file() (a local / network file).
     """
     relpath = (os.getenv(METADATA_S3_ENV) or "").strip().strip("/")
@@ -70,7 +70,10 @@ def metadata_source(log=None) -> Path:
 _MIRRORED: dict[str, Path] = {}
 
 
-def _mirror_from_s3(relpath: str) -> Path:
+def _mirror_from_s3(relpath: str, what: str = "buoys metadata") -> Path:
+    """S3 <prefix><relpath> mirrored to <local root>/<relpath>; the local path (cached per
+    process). S3 unreadable: the last local copy (warning). Also used for the qc config.
+    """
     if relpath in _MIRRORED:
         return _MIRRORED[relpath]
 
@@ -95,15 +98,16 @@ def _mirror_from_s3(relpath: str) -> Path:
         storage.sync_local(relpath, content)  # logs "local copy repaired" when updated
     elif local.exists():
         logger.warning(
-            "buoys metadata %s not read from S3 (%s); using the local copy %s",
+            "%s %s not read from S3 (%s); using the local copy %s",
+            what,
             relpath,
             reason,
             local,
-            extra={"error_type": "MetadataFromLocalCopy"},
+            extra={"error_type": "LocalCopyUsed"},
         )
     else:
         raise FileNotFoundError(
-            f"buoys metadata {relpath}: {reason}, and no local copy at {local}"
+            f"{what} {relpath}: {reason}, and no local copy at {local}"
         )
 
     _MIRRORED[relpath] = local

@@ -9,7 +9,8 @@ month is the one with the latest deploy date <= the month's end; its deploy date
 earliest data the AODN products contain (backfill start for a new site).
 
 Operating institution ("Operating institution" row, e.g. "UWA (IMOS)") -> regional_metadata.csv
-(METADATA_PATH) -> file-name prefix, PI, citation, ...
+(S3 master AUSWAVES_REGIONAL_METADATA_S3, else METADATA_PATH) -> file-name prefix, PI,
+citation, ...
 """
 
 from __future__ import annotations
@@ -176,14 +177,34 @@ def deployment_for(deps: list[Deployment], month: pd.Period) -> Deployment | Non
     return valid[-1] if valid else None
 
 
-@lru_cache(maxsize=1)
-def regional_metadata() -> pd.DataFrame:
+REGIONAL_METADATA_S3_ENV = "AUSWAVES_REGIONAL_METADATA_S3"
+
+
+def regional_metadata_file() -> Path:
+    """AUSWAVES_REGIONAL_METADATA_S3 set (path under the S3 prefix, e.g.
+    regional_metadata.csv): the S3 copy is the master, mirrored to <local root>/<path> like
+    buoys_metadata (S3 down -> last local copy). Not set: METADATA_PATH/regional_metadata.csv.
+    """
+    s3_relpath = (os.getenv(REGIONAL_METADATA_S3_ENV) or "").strip().strip("/")
+
+    if s3_relpath:
+        from wavebuoy_nrt.core.metadata import _mirror_from_s3
+
+        return _mirror_from_s3(s3_relpath, what="regional metadata")
+
     base = os.getenv("METADATA_PATH")
 
     if not base:
-        raise EnvironmentError("METADATA_PATH is not set (see .env)")
+        raise EnvironmentError(
+            f"neither {REGIONAL_METADATA_S3_ENV} nor METADATA_PATH is set (see .env)"
+        )
 
-    return pd.read_csv(Path(base) / "regional_metadata.csv", encoding="utf-8-sig")
+    return Path(base) / "regional_metadata.csv"
+
+
+@lru_cache(maxsize=1)
+def regional_metadata() -> pd.DataFrame:
+    return pd.read_csv(regional_metadata_file(), encoding="utf-8-sig")
 
 
 def regional_row(dep: Deployment) -> pd.Series:
