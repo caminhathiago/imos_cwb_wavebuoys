@@ -1,8 +1,9 @@
 """Sofar API access and tabulation of the raw streams.
 
 The Sofar ``wave-data`` endpoint caps every stream at ``limit`` (100) records per
-request, oldest first. ``fetch_wave_data`` makes one combined request and then
-pages only the streams that hit the cap, each with only that stream enabled.
+request, oldest first -- and may return a few less of a truncated stream. ``fetch_wave_data``
+makes one combined request and then pages the streams that hit the cap or end more than
+TRUNCATION_SLACK before the window, each with only that stream enabled.
 
 Raw tables keep the API's original field names; nested arrays are written in long
 format (one row per frequency / per partition) so every file is a plain time series.
@@ -46,6 +47,8 @@ RAW_KEYS: dict[str, list[str]] = {
     "system": ["reported_at"],
 }
 MAX_PAGES = 500
+# a stream whose last record is older than (window end - this) is paged further
+TRUNCATION_SLACK = timedelta(hours=1)
 SENSOR_CHUNK = timedelta(days=7)
 
 
@@ -99,32 +102,36 @@ class SofarClient:
         first = self._wave_data(spotter_id, start, end, list(STREAM_FLAGS))
         limit = int(first.get("limit") or 100)
         out = {s: list(first.get(s) or []) for s in STREAM_FLAGS}
+        horizon = _iso(end - TRUNCATION_SLACK)
 
         for stream in STREAM_FLAGS:
             records = out[stream]
-            page_len, pages = len(records), 1
+            page_len, page_limit, pages = len(records), limit, 1
 
-            # a full page means the stream was truncated: continue from its last timestamp
-            # (startDate is inclusive, so boundary records repeat; they are de-duplicated on merge)
-            while page_len >= limit:
+            # truncated: a full page, or one that ends before the window does (the API can
+            # return fewer than `limit` records of a truncated stream, e.g. 96 of 100 waves
+            # in an all-streams request) -> continue from its last timestamp (startDate is
+            # inclusive, so boundary records repeat; they are de-duplicated on merge)
+            while page_len >= page_limit or (
+                page_len and records[-1]["timestamp"] < horizon
+            ):
                 cursor = records[-1]["timestamp"]
-                page = (
-                    self._wave_data(spotter_id, cursor, end, [stream]).get(stream) or []
-                )
+                response = self._wave_data(spotter_id, cursor, end, [stream])
+                page = response.get(stream) or []
+                page_limit = int(response.get("limit") or limit)
                 pages += 1
                 page_len = len(page)
 
-                if not page:
-                    break
+                if not page or page[-1]["timestamp"] <= cursor:
+                    if page_len >= page_limit:  # a full page that does not advance
+                        logger.warning(
+                            "pagination of %s stuck at %s for %s",
+                            stream,
+                            cursor,
+                            spotter_id,
+                        )
 
-                if page[-1]["timestamp"] <= cursor:
-                    logger.warning(
-                        "pagination of %s stuck at %s for %s",
-                        stream,
-                        cursor,
-                        spotter_id,
-                    )
-                    break
+                    break  # nothing newer: the stream really ends here
 
                 records.extend(page)
 
