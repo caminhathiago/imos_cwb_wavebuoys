@@ -247,6 +247,19 @@ class csvProcess:
     def drop_nat(sef, df_lazy: pl.LazyFrame) -> pl.LazyFrame:
         return df_lazy.filter(pl.col('datetime').is_not_null())
 
+    def drop_duplicate_times(self, df: pl.DataFrame) -> tuple[pl.DataFrame, int]:
+        """
+        Drop rows with repeated timestamps, keeping the first occurrence.
+        Repeated timestamps come from corrupted SD card writes, where the
+        Spotter rewrites already-written rows after a buffer fault.
+
+        Returns:
+            (deduplicated dataframe, number of rows dropped)
+        """
+        n_before = df.height
+        df = df.unique(subset=["datetime"], keep="first", maintain_order=True)
+        return df, n_before - df.height
+
     def drop_column(self, df_lazy: pl.LazyFrame, column_name: str) -> pl.LazyFrame:
         """
         Drop a specified column from the lazy dataframe.
@@ -664,8 +677,9 @@ class csvProcess:
         return df
 
 
-    def process_concat_results_df(self, concat_results:dict):
-        
+    def process_concat_results_df(self, concat_results:dict, logger: logging.Logger = None):
+
+        logger = logger or logging.getLogger(__name__)
         results = concat_results.copy()
         
         for suffix in results:
@@ -693,6 +707,9 @@ class csvProcess:
             
                 if not suffix in ('SMD', 'SENS_AGG'):
                     df = self.drop_nat(df)
+                    df, n_dropped = self.drop_duplicate_times(df)
+                    if n_dropped:
+                        logger.warning(f"{suffix}: dropped {n_dropped} rows with duplicate timestamps (kept first occurrence)")
 
                 results.update({suffix:df})
         

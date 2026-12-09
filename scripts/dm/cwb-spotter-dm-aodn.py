@@ -1,4 +1,5 @@
 import os
+import csv
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -11,6 +12,7 @@ from dask.distributed import Client
 import dask
 import numpy as np
 from dotenv import load_dotenv
+from geopy.distance import geodesic
 
 from wavebuoy_dm.spectra import Spectra
 from wavebuoy_dm.processing.concat import csvConcat
@@ -129,7 +131,7 @@ def process_from_SD(raw_data_path,
         cp = csvProcess()
         DEP_LOGGER.info("Processing cocatenated csv files")
 
-        collected_results = cp.process_concat_results_df(collected_results) 
+        collected_results = cp.process_concat_results_df(collected_results, logger=DEP_LOGGER)
         
         if disp_manual_injection:
             DEP_LOGGER.warning(f"Manually injecting displacements from {disp_manual_injection}")
@@ -196,8 +198,55 @@ def align_gps(spectra_bulk_df, gps) -> pl.DataFrame:
 
     return spectra_bulk_df
 
-def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_path:str, deployment_metadata:pd.DataFrame):
-    
+def load_positions_from_SD(raw_data_path:str, instrument:str, timezone:str,
+                           deploy_start:datetime, deploy_end:datetime,
+                           time_crop_start:int, time_crop_end:int) -> pl.DataFrame:
+    """Load only the GPS (LOC) files and return positions within the deployment
+    dates as TIME, LATITUDE, LONGITUDE. Used by --position-assessment."""
+
+    cc = csvConcat(files_path=raw_data_path, suffixes_to_concat=["LOC"])
+    DEP_LOGGER.info(f"Concatenating LOC files only ({len(cc.files_suffixes['LOC'])} files)")
+    concat_results = cc.concat_files(instrument)
+
+    cp = csvProcess()
+    gps = cp.process_concat_results_df(concat_results, logger=DEP_LOGGER).get("gps")
+    if not isinstance(gps, pl.DataFrame) or gps.is_empty():
+        raise ValueError("No valid GPS records found in LOC files.")
+
+    DEP_LOGGER.info(f"Filtering gps data with passed deployment datetimes: {deploy_start} - {deploy_end}")
+    gps = cp.filter_deployment_dates(dataframe=gps, timezone=timezone, deploy_start=deploy_start, deploy_end=deploy_end,
+                                     time_crop_start=time_crop_start, time_crop_end=time_crop_end)
+    if gps.is_empty():
+        raise ValueError("No GPS records left after filtering by deployment dates.")
+
+    DEP_LOGGER.info(f"{gps.height} GPS positions between {gps['datetime'].min()} and {gps['datetime'].max()}")
+    return gps.select(
+        pl.col("datetime").alias("TIME"),
+        pl.col("latitude").alias("LATITUDE"),
+        pl.col("longitude").alias("LONGITUDE"),
+    )
+
+WATCH_CIRCLE_SUMMARY_FIELDS = [
+    "dep_id", "region", "name", "datapath", "mode", "status",
+    "n_positions", "first_time", "last_time",
+    "center_source", "center_lat", "center_lon", "deploy_lat", "deploy_lon", "center_to_deploy_m",
+    "first_watch_circle_m", "first_out_of_radius_pct", "stretch_reprocessed",
+    "watch_circle_m", "out_of_radius_pct", "out_of_radius_tolerance", "within_tolerance",
+    "runtime_min", "error",
+]
+
+def append_watch_circle_summary(file_path:str, row:dict) -> None:
+    """Append one deployment's row to the run's watch circle summary csv."""
+    write_header = not os.path.exists(file_path)
+    with open(file_path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=WATCH_CIRCLE_SUMMARY_FIELDS, extrasaction="ignore")
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
+
+def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_path:str, deployment_metadata:pd.DataFrame,
+                    extract_drifting:bool = True, summary:dict = None):
+
     s = site_buoys_to_process
     
     cp = csvProcess()
@@ -226,8 +275,11 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
     DEP_LOGGER.info(f"Saving watch circle qc results after reprocessing")
     spectra_bulk_csv_path = cp.save_qc_watch_circle_csv(spectra_bulk_df, output_path)
 
-    DEP_LOGGER.info(f"Extracting drifting periods")
-    cp.extract_drifting_periods(spectra_bulk_df, output_path)
+    if extract_drifting:
+        DEP_LOGGER.info(f"Extracting drifting periods")
+        cp.extract_drifting_periods(spectra_bulk_df, output_path)
+
+    first_watch_circle, first_out_of_radius_pct = watch_circle, out_of_radius_pct
 
     if out_of_radius_pct >= s.out_of_radius_tolerance:
         
@@ -248,8 +300,9 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
         DEP_LOGGER.info(f"Saving watch circle qc results after reprocessing")
         spectra_bulk_csv_path = cp.save_qc_watch_circle_csv(spectra_bulk_df, output_path)
         
-        DEP_LOGGER.info(f"Extracting drifting periods after reprocessing")
-        cp.extract_drifting_periods(spectra_bulk_df, output_path, reprocess=True)
+        if extract_drifting:
+            DEP_LOGGER.info(f"Extracting drifting periods after reprocessing")
+            cp.extract_drifting_periods(spectra_bulk_df, output_path, reprocess=True)
 
         if out_of_radius_pct < s.out_of_radius_tolerance:
             DEP_LOGGER.info(f"Requalification successful, {out_of_radius_pct}% out of radius (< tolerance = {s.out_of_radius_tolerance})")
@@ -271,6 +324,26 @@ def qc_watch_circle(spectra_bulk_df, site_buoys_to_process:pd.DataFrame, output_
 
     GENERAL_LOGGER.warning(f"WATCH CIRCLE: {round(watch_circle,2)}")
     GENERAL_LOGGER.warning(f"OUT OF RADIUS: {round(out_of_radius_pct,2)}")
+
+    if summary is not None:
+        summary.update(
+            n_positions=spectra_bulk_df.height,
+            first_time=spectra_bulk_df["TIME"].min(),
+            last_time=spectra_bulk_df["TIME"].max(),
+            center_source="median" if vargs.enable_median_center else "DeployLat/DeployLon",
+            center_lat=round(float(center_lat), 6),
+            center_lon=round(float(center_lon), 6),
+            deploy_lat=s.DeployLat,
+            deploy_lon=s.DeployLon,
+            center_to_deploy_m=round(geodesic((center_lat, center_lon), (s.DeployLat, s.DeployLon)).meters, 1),
+            first_watch_circle_m=round(first_watch_circle, 2),
+            first_out_of_radius_pct=first_out_of_radius_pct,
+            stretch_reprocessed=first_out_of_radius_pct >= s.out_of_radius_tolerance,
+            watch_circle_m=round(watch_circle, 2),
+            out_of_radius_pct=out_of_radius_pct,
+            out_of_radius_tolerance=s.out_of_radius_tolerance,
+            within_tolerance=out_of_radius_pct < s.out_of_radius_tolerance,
+        )
 
     DEP_LOGGER.info(f"Storing watch_circle in deployment metadata")
     deployment_metadata.loc["watch_circle", "metadata_wave_buoy"] = round(watch_circle,0)
@@ -743,8 +816,14 @@ if __name__ == "__main__":
   
     imos_logging = IMOSLogging()
     
-    GENERAL_LOGGER = IMOSLogging().logging_start(logger_name=f"{datetime.now().strftime("%Y%m%dT%H%M%S")}_{vargs.region}_general_logger.log",
+    run_stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    GENERAL_LOGGER = IMOSLogging().logging_start(logger_name=f"{run_stamp}_{vargs.region}_general_logger.log",
                                                 logging_filepath=os.getenv("GENERAL_LOGGER_PATH"))
+
+    summary_dir = os.getenv("GENERAL_LOGGER_PATH") or os.getenv("DM_DATA_PATH")
+    summary_mode = "position_assessment" if vargs.position_assessment else "full"
+    watch_circle_summary_path = os.path.join(summary_dir, f"{run_stamp}_{vargs.region}_{summary_mode}_watch_circle_summary.csv")
+    GENERAL_LOGGER.info(f"Watch circle summary will be written to {watch_circle_summary_path}")
 
     all_buoys_to_process, buoys_to_process, region_path = WaveBuoy().load_buoys_to_process()
     # all_buoys_to_process.to_csv(os.path.join(region_path, "delayed_mode_buoys_to_process_backup.csv"), index=False)
@@ -756,6 +835,8 @@ if __name__ == "__main__":
         
         start_exec_time = time.time()
         DEP_LOGGER = None  # not yet created for this deployment
+        summary = {"dep_id": site.dep_id, "region": site.region, "name": site.loc["name"],
+                   "datapath": site.datapath, "mode": summary_mode, "status": "error"}
 
         try:
 
@@ -784,6 +865,29 @@ if __name__ == "__main__":
                                 raw_data_path=metadata['raw_data_path'],
                                 output_path=output_path
                             )
+
+            if vargs.position_assessment:
+                DEP_LOGGER.info(f"Position assessment (GPS only) ".upper() + "="*50)
+                pa_output_path = os.path.join(output_path, "position_assessment")
+                os.makedirs(pa_output_path, exist_ok=True)
+
+                positions = load_positions_from_SD(metadata['raw_data_path'],
+                                                   instrument=site.instrument,
+                                                   timezone=site.timezone,
+                                                   deploy_start=metadata_args.deploy_start,
+                                                   deploy_end=metadata_args.deploy_end,
+                                                   time_crop_start=site.time_crop_start,
+                                                   time_crop_end=site.time_crop_end)
+
+                _, metadata['deployment_metadata'] = qc_watch_circle(positions, site, pa_output_path,
+                                                                     metadata['deployment_metadata'],
+                                                                     extract_drifting=False, summary=summary)
+                summary["status"] = "ok"
+
+                GENERAL_LOGGER.info(f"Position assessment finished in {round((time.time() - start_exec_time)/60, 2)} min")
+                DEP_LOGGER.info(f"Position assessment finished, outputs in {pa_output_path}. Skipping to next deployment.")
+                imos_logging.logging_stop(logger=DEP_LOGGER)
+                continue
 
             DEP_LOGGER.info(f"SD card data processing ".upper() + "="*50)
             results = process_from_SD(metadata['raw_data_path'],
@@ -818,13 +922,8 @@ if __name__ == "__main__":
                 spectra_bulk_df = split_bulk_partitioned(output_path, spectra_bulk_df)
 
             DEP_LOGGER.info(f"Spectra results watch circle qualification ".upper() + "="*50)
-            spectra_bulk_df, metadata['deployment_metadata'] = qc_watch_circle(spectra_bulk_df, site, output_path, metadata['deployment_metadata'])
-
-            if vargs.position_assessment:
-                DEP_LOGGER.info(f"Position assessment enabled, skipping to next deployment.")
-                # Perform position assessment logic here
-                imos_logging.logging_stop(logger=DEP_LOGGER)
-                continue
+            spectra_bulk_df, metadata['deployment_metadata'] = qc_watch_circle(spectra_bulk_df, site, output_path, metadata['deployment_metadata'],
+                                                                               summary=summary)
 
             # log_reports_buoys_to_process(all_buoys_to_process, metadata_args.site_buoys_to_process, metadata_args.deployment_metadata)
 
@@ -837,6 +936,7 @@ if __name__ == "__main__":
             DEP_LOGGER.info(f"RAW-DISPLACEMENTS AODN compliant file generation step ".upper() + "="*50)
             generate_raw_displacements_NC_files(results['displacements'], results['gps'], **vars(metadata_args))
 
+            summary["status"] = "ok"
             GENERAL_LOGGER.info(f"Processsing finished in {round((time.time() - start_exec_time)/60, 2)} min")
             DEP_LOGGER.info(f"Processsing finished in {round((time.time() - start_exec_time)/60, 2)} min")
             imos_logging.logging_stop(logger=DEP_LOGGER)
@@ -845,6 +945,7 @@ if __name__ == "__main__":
             # all_buoys_to_process.to_csv(os.path.join(region_path, "delayed_mode_buoys_to_process_reports.csv"), index=False)
 
         except Exception as e:
+            summary["error"] = str(e)[:300]
             GENERAL_LOGGER.error(str(e), exc_info=True)
             if DEP_LOGGER is None:  # failed before the deployment log was created
                 continue
@@ -857,6 +958,14 @@ if __name__ == "__main__":
                                                                         script_name=os.path.basename(__file__).removesuffix(".py"),
                                                                         add_runtime=False)
             continue
-    
+
+        finally:
+            summary["runtime_min"] = round((time.time() - start_exec_time)/60, 2)
+            try:
+                append_watch_circle_summary(watch_circle_summary_path, summary)
+            except Exception as e:
+                GENERAL_LOGGER.error(f"Could not write watch circle summary row for dep_id {site.dep_id}: {e}")
+
+    GENERAL_LOGGER.info(f"Watch circle summary saved as {watch_circle_summary_path}")
     GENERAL_LOGGER.info("Processing finished.")
     imos_logging.logging_stop(logger=GENERAL_LOGGER)

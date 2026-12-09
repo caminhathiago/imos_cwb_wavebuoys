@@ -33,46 +33,59 @@ def check_time_monotoniciy(dataset, logger) -> None:
 
     # Find which key is present in the dataset
     test_vars = next(
-        vars_ for key, vars_ in test_vars_map.items()
-        if key in dataset.variables
+        (vars_ for key, vars_ in test_vars_map.items()
+         if key in dataset.variables),
+        ()
     )
 
     if not test_vars:
         raise KeyError(f"None of {tuple(test_vars_map)} found in dataset variables")
 
+    max_reported = 20
+
     for time_var in time_variables:
-        
-        time_data = dataset[time_var][:].data
-        
-        test_data = []
-        for test_var in test_vars:
-            test_data.append((test_var, dataset[test_var][:].data))
+
+        time_var_obj = dataset.variables[time_var]
+        time_data = time_var_obj[:].data
+        time_dims = time_var_obj.dimensions
+
+        # only report variables that share this time variable's dimension
+        # (e.g. LATITUDE lives on TIME_LOCATION, not on the displacements TIME)
+        test_data = [(test_var, dataset.variables[test_var][:].data)
+                     for test_var in test_vars
+                     if dataset.variables[test_var].dimensions == time_dims]
+        if time_var == "TIME_TEMP" and "TEMP" in dataset.variables:
+            test_data = [("TEMP", dataset.variables["TEMP"][:].data)]
 
         diff = np.diff(time_data)
         if np.all(diff > 0):
             logger.info(f"{time_var} monotonic increasing (whole) - PASS")
-        
-        else:
-            logger.info(f"{time_var} monotonic increasing (whole) - FAIL")
-            
-            for i in range(len(time_data)):
-                
-                if time_data[i] - time_data[i-1] == 0:
-                    
-                    info_text = f"{i-1} - {time_data[i-1]}"
-                    for data in test_data: 
-                        info_text += f" - {data[0]}: {data[1][i-1]}" 
-                    
-                    logger.info(info_text)
 
-                    info_text = f"{i} - {time_data[i]}"
-                    for data in test_data: 
-                        info_text += f" - {data[0]}: {data[1][i]}" 
-                    
+        else:
+            bad_idx = np.where(diff <= 0)[0]
+            n_dups = int(np.sum(diff == 0))
+            n_back = int(np.sum(diff < 0))
+            logger.info(f"{time_var} monotonic increasing (whole) - FAIL "
+                        f"({n_dups} duplicate timestamps, {n_back} backward steps)")
+
+            try:
+                from netCDF4 import num2date
+                units = time_var_obj.units
+                calendar = getattr(time_var_obj, "calendar", "standard")
+                to_str = lambda v: str(num2date(v, units, calendar))
+            except Exception:
+                to_str = lambda v: str(v)
+
+            for i in bad_idx[:max_reported]:
+                for j in (i, i + 1):
+                    info_text = f"{j} - {to_str(time_data[j])}"
+                    for name, values in test_data:
+                        info_text += f" - {name}: {values[j]}"
                     logger.info(info_text)
-                    # logger.info(f"{i-1} - {time_data[i-1]} - {test_vars[0]}: {test_data1[i-1]} {test_vars[1]}: {test_data2[i-1]}")
-                    # logger.info(f"{i} - {time_data[i]} - {test_vars[0]}: {test_data1[i]} {test_vars[1]}: {test_data2[i]}")
-                    logger.info("---")
+                logger.info("---")
+
+            if len(bad_idx) > max_reported:
+                logger.info(f"... {len(bad_idx) - max_reported} more non-increasing steps not shown")
 
             errors.append(time_var)
 

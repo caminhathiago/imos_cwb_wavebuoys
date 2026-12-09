@@ -351,8 +351,10 @@ class csvConcat:
             files_list = self.filter_files_suffix(suffix=suffix)
             map_suffixes_files.update({suffix: files_list})
 
-        if not map_suffixes_files.get("FLT") or not map_suffixes_files.get("LOC"):
-            raise FileNotFoundError(f"No files found for FLT or LOC. Please check if path contains SD card files.")
+        required = [s for s in ("FLT", "LOC") if s in self.suffixes_to_concat]
+        missing = [s for s in required if not map_suffixes_files.get(s)]
+        if missing:
+            raise FileNotFoundError(f"No files found for {' or '.join(missing)}. Please check if path contains SD card files.")
 
         return map_suffixes_files
 
