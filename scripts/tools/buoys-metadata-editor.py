@@ -12,16 +12,17 @@ the editor until "Review & save": then they are checked, shown old -> new, and w
 
 Map: one dot per site (blue = pipeline on, green = also sent to AODN, grey = pipeline off,
 brown = website row only), the geofence circle (search_rad), and the last reported
-position (red if outside the geofence, yellow if stale -- pipeline on and no report for
-more than time_cutoff hours, the time-gap alert threshold; both drawn bigger). Stale sites
-also get a yellow circle in the site list. Click a dot to select a site; drag the pin to
+position (red if outside the geofence, yellow if gap -- pipeline on and no report for
+more than time_cutoff hours, the time-gap alert threshold; both drawn bigger). In the
+site list, gap sites get a yellow circle and sites outside the geofence a red one.
+Click a dot to select a site; drag the pin to
 move its deployment position. For moored buoys the website position follows it.
 
 Sites can be added (pipeline off, not shown on the website until switched on) and removed
 from either file; like every edit, nothing is written until "Review & save".
 
-Settings: the repo .env (script), or editor.env next to AusWavesEditor.exe / in
-%LOCALAPPDATA%\\AusWavesEditor (the packaged .exe, built by build-editor-exe.py; it opens
+Settings: the repo .env (script), or editor.env next to AusWavesAdmin.exe / in
+%LOCALAPPDATA%\\AusWavesAdmin (the packaged .exe, built by build-editor-exe.py; it opens
 in its own window). AWS credentials: AWS_PROFILE if set, else the access key pair
 AUSWAVES_AWS_S3_ACCESS_KEY_ID / AUSWAVES_AWS_S3_ACCESS_KEY_SECRET (choose_credentials).
 
@@ -34,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import math
 import multiprocessing
@@ -82,8 +84,8 @@ from wavebuoy_nrt.editor.session import (
 from wavebuoy_nrt.editor.csvtable import CsvTable
 from wavebuoy_nrt.editor.stores import AusWavesFileStore, LocalFileStore, identity
 
-APP_NAME = "AusWavesEditor"
-APP_TITLE = f"AusWaves buoy metadata {__version__}"
+APP_NAME = "AusWavesAdmin"
+APP_TITLE = f"AusWaves Admin {__version__}"
 SETTINGS_FILE = "editor.env"
 FROZEN = getattr(sys, "frozen", False)  # running as the packaged .exe
 
@@ -94,13 +96,11 @@ COLORS = {
     "web": "#8d6e63",
     "last": "#424242",
     "outside": "#d32f2f",
-    "stale": "#fbc02d",
-    "stale_edge": "#f57f17",
+    "gap": "#fbc02d",
+    "gap_edge": "#f57f17",
 }
 LAST_DOT_RADIUS = 3  # last reported position on the map
-ALERT_DOT_RADIUS = (
-    6  # ... when stale or outside the geofence (bigger, so it stands out)
-)
+ALERT_DOT_RADIUS = 6  # ... when gap or outside the geofence (bigger, so it stands out)
 SELECTED_ZOOM = 14
 REGION_LABELS = {r.folder: r.key.upper() for r in regions.REGIONS.values()}
 REGION_ORDER = {folder: i for i, folder in enumerate(REGION_LABELS)}
@@ -158,7 +158,7 @@ SETUP_ERROR = ""
 
 
 def app_data_dir() -> Path:
-    """%LOCALAPPDATA%\\AusWavesEditor: settings, local copies, backups, log (the .exe)."""
+    """%LOCALAPPDATA%\\AusWavesAdmin: settings, local copies, backups, log (the .exe)."""
     return Path(os.getenv("LOCALAPPDATA") or Path.home()) / APP_NAME
 
 
@@ -321,7 +321,7 @@ def explain_load_error(err: str) -> str:
     if "AccessDenied" in err or "403" in err:
         return (
             f"{err} -- the AWS user ({USER}) has no access to this file: it needs the "
-            "AusWaves editor policy (IAM group auswaves-admin)."
+            "AusWaves admin policy (IAM group auswaves-admin)."
         )
 
     if "ProfileNotFound" in err or "NoCredentials" in err:
@@ -367,9 +367,9 @@ def report_age_h(site: Site) -> float | None:
     return (datetime.now(timezone.utc).timestamp() - pos.time) / 3600
 
 
-def stale_cutoff_h(site: Site) -> float | None:
+def gap_cutoff_h(site: Site) -> float | None:
     """time_cutoff (h) of a site with the pipeline on (the time-gap alert threshold);
-    None: staleness not judged (pipeline off, website row only, or no time_cutoff)."""
+    None: gap not judged (pipeline off, website row only, or no time_cutoff)."""
     if not site.in_metadata or not flag(
         SESSION.value(METADATA, site.name, "enable_pipeline")
     ):
@@ -378,19 +378,75 @@ def stale_cutoff_h(site: Site) -> float | None:
     return number(SESSION.value(METADATA, site.name, "time_cutoff"))
 
 
-def is_stale(site: Site) -> bool:
+def is_gap(site: Site) -> bool:
     """Pipeline on and the last report is older than time_cutoff (sites never reported
     are not judged)."""
-    age, cutoff = report_age_h(site), stale_cutoff_h(site)
+    age, cutoff = report_age_h(site), gap_cutoff_h(site)
 
     return age is not None and cutoff is not None and age > cutoff
 
 
-def stale_text(site: Site) -> str:
+def gap_text(site: Site) -> str:
     return (
-        f"stale: last report {report_age_h(site):,.1f} h ago "
-        f"(time_cutoff {stale_cutoff_h(site):g} h)"
+        f"gap: last report {report_age_h(site):,.1f} h ago "
+        f"(time_cutoff {gap_cutoff_h(site):g} h)"
     )
+
+
+def report_distance_m(site: Site) -> float | None:
+    """Metres from the deployment position to the last report (None: unknown)."""
+    pos, coords = SESSION.positions.get(site.key), SESSION.coordinates(site)
+
+    if pos is None or coords is None:
+        return None
+
+    return distance_m(coords, (pos.lat, pos.lon))
+
+
+def is_outside(site: Site) -> bool:
+    """Last report outside the geofence (search_rad); drifting sites are not judged."""
+    radius, d = geofence(site), report_distance_m(site)
+
+    if radius is None or d is None:
+        return False
+
+    return not (site.in_website and SESSION.is_drifting(site)) and d > radius
+
+
+def outside_text(site: Site) -> str:
+    return (
+        f"outside geofence: last report {report_distance_m(site):,.0f} m from "
+        f"deployment (search_rad {geofence(site):,.0f} m)"
+    )
+
+
+def hover_html(site: Site) -> str:
+    """Map hover balloon: site, buoy id, region, last report (+ gap / geofence warnings)."""
+    pos = SESSION.positions.get(site.key)
+    buoy = SESSION.value(METADATA, site.name, "serial") if site.in_metadata else ""
+    last = "-"
+
+    if pos is not None:
+        last = f"{utc_text(pos.time)} ({report_age_h(site):,.1f} h ago)"
+
+    lines = [
+        f"<b>{html.escape(site.name)}</b>",
+        f"Buoy ID: {html.escape(buoy or '-')}",
+        f"Region: {html.escape(REGION_LABELS.get(site.region, site.region))}",
+        f"Last report: {last}",
+    ]
+
+    if is_gap(site):
+        lines.append(
+            f"<span style='color:{COLORS['gap_edge']}'>{gap_text(site)}</span>"
+        )
+
+    if is_outside(site):
+        lines.append(
+            f"<span style='color:{COLORS['outside']}'>{outside_text(site)}</span>"
+        )
+
+    return "<br>".join(lines)
 
 
 def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -579,7 +635,7 @@ class EditorPage:
         dot = self.map.generic_layer(
             name="circleMarker", args=[list(coords), self.dot_style(site)]
         )
-        dot.run_method("bindTooltip", site.name)
+        dot.run_method("bindTooltip", hover_html(site))
         dot.run_method(
             ":on", "'click'", f"() => emitEvent('site_click', {json.dumps(site.key)})"
         )
@@ -599,45 +655,37 @@ class EditorPage:
 
     def draw_last_position(self, site: Site, coords, radius):
         pos = SESSION.positions.get(site.key)
-        stale = is_stale(site)
+        gap = is_gap(site)
 
-        # drifting website sites: the dot already is the last position; shown only if stale
-        if pos is None or (site.in_website and SESSION.is_drifting(site) and not stale):
+        # drifting website sites: the dot already is the last position; shown only if gap
+        if pos is None or (site.in_website and SESSION.is_drifting(site) and not gap):
             return None
 
-        d = distance_m(coords, (pos.lat, pos.lon))
-        outside = radius is not None and d > radius
-        # yellow = stale, red = outside the geofence (yellow with a red rim: both);
+        outside = is_outside(site)
+        # yellow = gap, red = outside the geofence (yellow with a red rim: both);
         # either one -> bigger dot
         fill = (
-            COLORS["stale"]
-            if stale
-            else (COLORS["outside"] if outside else COLORS["last"])
+            COLORS["gap"] if gap else (COLORS["outside"] if outside else COLORS["last"])
         )
         edge = (
             COLORS["outside"]
             if outside
-            else (COLORS["stale_edge"] if stale else COLORS["last"])
+            else (COLORS["gap_edge"] if gap else COLORS["last"])
         )
         layer = self.map.generic_layer(
             name="circleMarker",
             args=[
                 [pos.lat, pos.lon],
                 {
-                    "radius": ALERT_DOT_RADIUS if stale or outside else LAST_DOT_RADIUS,
+                    "radius": ALERT_DOT_RADIUS if gap or outside else LAST_DOT_RADIUS,
                     "color": edge,
                     "fillColor": fill,
-                    "weight": 2 if stale and outside else 1,
+                    "weight": 2 if gap and outside else 1,
                     "fillOpacity": 1,
                 },
             ],
         )
-        layer.run_method(
-            "bindTooltip",
-            f"{site.name}: last report {utc_text(pos.time)}, {d:,.0f} m from deployment"
-            + (" (outside geofence)" if outside else "")
-            + (f"; {stale_text(site)}" if stale else ""),
-        )
+        layer.run_method("bindTooltip", hover_html(site))
 
         return layer
 
@@ -812,7 +860,8 @@ class EditorPage:
         state = (
             frozenset((c.file, c.site) for c in changes),
             tuple(site_color(s) for s in self.sites.values() if s.in_metadata),
-            tuple(is_stale(s) for s in self.sites.values()),  # e.g. time_cutoff edited
+            tuple(is_gap(s) for s in self.sites.values()),  # e.g. time_cutoff edited
+            tuple(is_outside(s) for s in self.sites.values()),  # e.g. search_rad edited
         )
 
         if state != self.list_state:
@@ -907,10 +956,15 @@ class EditorPage:
                 ) in changed:
                     tags.append("changed")
 
-                stale = is_stale(site)
+                gap = is_gap(site)
 
-                if stale:
-                    tags.append("stale")
+                if gap:
+                    tags.append("gap")
+
+                outside = is_outside(site)
+
+                if outside:
+                    tags.append("outside geofence")
 
                 selected = self.selected is not None and self.selected.key == site.key
 
@@ -930,11 +984,18 @@ class EditorPage:
                             )
                         ).props("caption")
 
-                    if stale:
+                    if gap or outside:
                         with ui.item_section().props("side"):
-                            ui.icon("circle", size="14px").style(
-                                f"color: {COLORS['stale']}"
-                            ).tooltip(stale_text(site))
+                            with ui.row().classes("no-wrap gap-1"):
+                                if gap:
+                                    ui.icon("circle", size="14px").style(
+                                        f"color: {COLORS['gap']}"
+                                    ).tooltip(gap_text(site))
+
+                                if outside:
+                                    ui.icon("circle", size="14px").style(
+                                        f"color: {COLORS['outside']}"
+                                    ).tooltip(outside_text(site))
 
     @ui.refreshable_method
     def panel(self) -> None:
@@ -969,9 +1030,14 @@ class EditorPage:
                     f"{pos.lat:.5f}, {pos.lon:.5f}, {d:,.0f} m from deployment"
                 ).classes("text-caption")
 
-            if is_stale(site):
-                ui.label(stale_text(site)).classes(
+            if is_gap(site):
+                ui.label(gap_text(site)).classes(
                     "text-caption text-weight-medium text-amber-9"
+                )
+
+            if is_outside(site):
+                ui.label(outside_text(site)).classes(
+                    "text-caption text-weight-medium text-red-8"
                 )
 
             if site.in_metadata:
@@ -1771,7 +1837,7 @@ class EditorPage:
         ui.add_css(CSS)
 
         with ui.header().classes("items-center q-py-xs bg-blue-grey-9"):
-            ui.label("AusWaves buoy metadata").classes("text-h6")
+            ui.label("AusWaves Admin").classes("text-h6")
             ui.label(f"v{__version__}").classes("text-caption text-grey-5")
             ui.button(
                 "Add site", icon="add_location", on_click=self.add_site_dialog
@@ -1827,7 +1893,7 @@ class EditorPage:
                         (COLORS["web"], "website row only"),
                         (COLORS["last"], "last report"),
                         (COLORS["outside"], "last report outside geofence"),
-                        (COLORS["stale"], "stale: no report for > time_cutoff h"),
+                        (COLORS["gap"], "gap: no report for > time_cutoff h"),
                     ):
                         with ui.row().classes("items-center gap-1"):
                             ui.icon("circle", size="10px").style(f"color: {color}")
@@ -1848,7 +1914,7 @@ class EditorPage:
         self.update_bar()
 
 
-SETTINGS_TEMPLATE = f"""# AusWaves buoy metadata editor -- settings
+SETTINGS_TEMPLATE = f"""# AusWaves Admin -- settings
 # Save as {SETTINGS_FILE} next to the .exe, or in %LOCALAPPDATA%\\{APP_NAME}\\{SETTINGS_FILE}
 AUSWAVES_AWS_S3_BUCKET=uwawavebuoys
 AUSWAVES_AWS_S3_REGION=ap-southeast-2
