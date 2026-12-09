@@ -12,7 +12,9 @@ the editor until "Review & save": then they are checked, shown old -> new, and w
 
 Map: one dot per site (blue = pipeline on, green = also sent to AODN, grey = pipeline off,
 brown = website row only), the geofence circle (search_rad), and the last reported
-position (red if outside the geofence). Click a dot to select a site; drag the pin to
+position (red if outside the geofence, yellow if stale -- pipeline on and no report for
+more than time_cutoff hours, the time-gap alert threshold; both drawn bigger). Stale sites
+also get a yellow circle in the site list. Click a dot to select a site; drag the pin to
 move its deployment position. For moored buoys the website position follows it.
 
 Sites can be added (pipeline off, not shown on the website until switched on) and removed
@@ -92,7 +94,13 @@ COLORS = {
     "web": "#8d6e63",
     "last": "#424242",
     "outside": "#d32f2f",
+    "stale": "#fbc02d",
+    "stale_edge": "#f57f17",
 }
+LAST_DOT_RADIUS = 3  # last reported position on the map
+ALERT_DOT_RADIUS = (
+    6  # ... when stale or outside the geofence (bigger, so it stands out)
+)
 SELECTED_ZOOM = 14
 REGION_LABELS = {r.folder: r.key.upper() for r in regions.REGIONS.values()}
 REGION_ORDER = {folder: i for i, folder in enumerate(REGION_LABELS)}
@@ -349,6 +357,42 @@ def geofence(site: Site) -> float | None:
     return number(SESSION.value(METADATA, site.name, "search_rad"))
 
 
+def report_age_h(site: Site) -> float | None:
+    """Hours since the last reported position (None: no report)."""
+    pos = SESSION.positions.get(site.key)
+
+    if pos is None:
+        return None
+
+    return (datetime.now(timezone.utc).timestamp() - pos.time) / 3600
+
+
+def stale_cutoff_h(site: Site) -> float | None:
+    """time_cutoff (h) of a site with the pipeline on (the time-gap alert threshold);
+    None: staleness not judged (pipeline off, website row only, or no time_cutoff)."""
+    if not site.in_metadata or not flag(
+        SESSION.value(METADATA, site.name, "enable_pipeline")
+    ):
+        return None
+
+    return number(SESSION.value(METADATA, site.name, "time_cutoff"))
+
+
+def is_stale(site: Site) -> bool:
+    """Pipeline on and the last report is older than time_cutoff (sites never reported
+    are not judged)."""
+    age, cutoff = report_age_h(site), stale_cutoff_h(site)
+
+    return age is not None and cutoff is not None and age > cutoff
+
+
+def stale_text(site: Site) -> str:
+    return (
+        f"stale: last report {report_age_h(site):,.1f} h ago "
+        f"(time_cutoff {stale_cutoff_h(site):g} h)"
+    )
+
+
 def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
     lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
     h = (
@@ -555,27 +599,44 @@ class EditorPage:
 
     def draw_last_position(self, site: Site, coords, radius):
         pos = SESSION.positions.get(site.key)
+        stale = is_stale(site)
 
-        if pos is None or (site.in_website and SESSION.is_drifting(site)):
+        # drifting website sites: the dot already is the last position; shown only if stale
+        if pos is None or (site.in_website and SESSION.is_drifting(site) and not stale):
             return None
 
         d = distance_m(coords, (pos.lat, pos.lon))
         outside = radius is not None and d > radius
+        # yellow = stale, red = outside the geofence (yellow with a red rim: both);
+        # either one -> bigger dot
+        fill = (
+            COLORS["stale"]
+            if stale
+            else (COLORS["outside"] if outside else COLORS["last"])
+        )
+        edge = (
+            COLORS["outside"]
+            if outside
+            else (COLORS["stale_edge"] if stale else COLORS["last"])
+        )
         layer = self.map.generic_layer(
             name="circleMarker",
             args=[
                 [pos.lat, pos.lon],
                 {
-                    "radius": 3,
-                    "color": COLORS["outside"] if outside else COLORS["last"],
-                    "weight": 1,
+                    "radius": ALERT_DOT_RADIUS if stale or outside else LAST_DOT_RADIUS,
+                    "color": edge,
+                    "fillColor": fill,
+                    "weight": 2 if stale and outside else 1,
                     "fillOpacity": 1,
                 },
             ],
         )
         layer.run_method(
             "bindTooltip",
-            f"{site.name}: last report {utc_text(pos.time)}, {d:,.0f} m from deployment",
+            f"{site.name}: last report {utc_text(pos.time)}, {d:,.0f} m from deployment"
+            + (" (outside geofence)" if outside else "")
+            + (f"; {stale_text(site)}" if stale else ""),
         )
 
         return layer
@@ -751,6 +812,7 @@ class EditorPage:
         state = (
             frozenset((c.file, c.site) for c in changes),
             tuple(site_color(s) for s in self.sites.values() if s.in_metadata),
+            tuple(is_stale(s) for s in self.sites.values()),  # e.g. time_cutoff edited
         )
 
         if state != self.list_state:
@@ -845,6 +907,11 @@ class EditorPage:
                 ) in changed:
                     tags.append("changed")
 
+                stale = is_stale(site)
+
+                if stale:
+                    tags.append("stale")
+
                 selected = self.selected is not None and self.selected.key == site.key
 
                 with ui.item(on_click=lambda s=site: self.select(s)).classes(
@@ -862,6 +929,12 @@ class EditorPage:
                                 [REGION_LABELS.get(site.region, site.region)] + tags
                             )
                         ).props("caption")
+
+                    if stale:
+                        with ui.item_section().props("side"):
+                            ui.icon("circle", size="14px").style(
+                                f"color: {COLORS['stale']}"
+                            ).tooltip(stale_text(site))
 
     @ui.refreshable_method
     def panel(self) -> None:
@@ -895,6 +968,11 @@ class EditorPage:
                     f"Last report {utc_text(pos.time)} ({pos.instrument}): "
                     f"{pos.lat:.5f}, {pos.lon:.5f}, {d:,.0f} m from deployment"
                 ).classes("text-caption")
+
+            if is_stale(site):
+                ui.label(stale_text(site)).classes(
+                    "text-caption text-weight-medium text-amber-9"
+                )
 
             if site.in_metadata:
                 self.metadata_section(site)
@@ -1747,7 +1825,9 @@ class EditorPage:
                         (COLORS["aodn"], "pipeline on, sent to AODN"),
                         (COLORS["off"], "pipeline off"),
                         (COLORS["web"], "website row only"),
-                        (COLORS["last"], "last report (red: outside geofence)"),
+                        (COLORS["last"], "last report"),
+                        (COLORS["outside"], "last report outside geofence"),
+                        (COLORS["stale"], "stale: no report for > time_cutoff h"),
                     ):
                         with ui.row().classes("items-center gap-1"):
                             ui.icon("circle", size="10px").style(f"color: {color}")
