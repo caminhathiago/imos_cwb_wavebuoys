@@ -5,7 +5,8 @@ Per site, in order:
              (the overlap catches late HDR records); no history -> last 24 h;
   EXTRACT    Sofar API: wave-data (all streams, hdr + embedded, paginated),
              sensor-data and the latest-data system snapshot;
-  TRANSFORM  API records -> one table per stream, original column names kept;
+  TRANSFORM  API records -> one table per stream, original column names kept, plus
+             spotter_id (the spotter the records were fetched for);
   LOAD       raw_data/<stream>/<hdr|embedded>/YYYY/MM/<site>_YYYYMMDD.csv
              (sensorData and system without the source level) -- S3 first, then local;
   report     one status line per site in the run log.
@@ -147,8 +148,12 @@ def extract(site: Site, window: FetchWindow, log) -> SofarRaw:
 # =============================================================================
 
 
-def transform(data: SofarRaw, now: datetime) -> list[RawTable]:
-    """API records -> tables (original column names; spectra/partitions in long format)."""
+def transform(
+    data: SofarRaw, now: datetime, spotter_id: str, before: datetime | None = None
+) -> list[RawTable]:
+    """API records -> tables (original column names; spectra/partitions in long format)
+    + spotter_id; ``before``: drop records at or after it (backfill windows are end-exclusive).
+    """
     tables = [
         RawTable(stream, tabulate_stream(stream, data.wave_streams[stream]))
         for stream in STREAM_FLAGS
@@ -165,6 +170,15 @@ def transform(data: SofarRaw, now: datetime) -> list[RawTable]:
         system["reported_at"] = system["reported_at"].fillna(system["fetched_at"])
 
     tables.append(RawTable("system", system, sourced=False, time_col="reported_at"))
+
+    for t in tables:
+        if t.df.empty:
+            continue
+
+        if before is not None:
+            t.df = t.df[pd.to_datetime(t.df[t.time_col], utc=True) < before]
+
+        t.df = t.df.assign(**{ID_COLUMN: spotter_id})
 
     return tables
 

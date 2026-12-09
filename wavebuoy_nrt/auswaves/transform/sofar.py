@@ -13,6 +13,9 @@ Matching to the wave times (MATLAB ``realtime_archive_text.m``): wind by exact
 time; temperature, partitions and currents by exact time, else the nearest record
 within 30 min (ties -> the earlier record).
 
+BuoyID: the raw ``spotter_id`` of each wave record (sofar-raw writes it), else the
+buoys_metadata serial.
+
 QC flags: auswaves-qc.py writes them per raw stream and source (qc/...); proc attaches them
 to the raw tables (``waves_qc``, ``surface_temp_qc``, ``bottom_temp_qc`` columns) and they
 travel with the value they belong to: QF_waves from the wave record, QF_sst / QF_bott_temp
@@ -125,6 +128,22 @@ def _flags(table: pd.DataFrame, column: str) -> np.ndarray:
     )
 
 
+def _buoy_ids(waves: pd.DataFrame, site: Site) -> np.ndarray:
+    """BuoyID per wave record: the raw ``spotter_id`` (the spotter the record was fetched
+    for, e.g. a backfill of a swapped buoy), else the buoys_metadata serial (rows archived
+    before the column existed)."""
+    serial = np.full(len(waves), site.serial, dtype=object)
+
+    if "spotter_id" not in waves:
+        return serial
+
+    ids = waves["spotter_id"].astype("string").str.strip()
+
+    return np.where(
+        ids.fillna("").ne("").to_numpy(), ids.to_numpy(dtype=object), serial
+    )
+
+
 def _sensor(raw: RawTables) -> pd.DataFrame:
     return _with_time(raw.get(("sensorData", None)))
 
@@ -154,7 +173,7 @@ def build_bulk(
         {
             "time": times,
             "site": site.name,
-            "buoy_id": site.serial,
+            "buoy_id": _buoy_ids(waves, site),
             "hsig": waves["significantWaveHeight"].to_numpy(dtype=float),
             "tp": waves["peakPeriod"].to_numpy(dtype=float),
             "tm": waves["meanPeriod"].to_numpy(dtype=float),
