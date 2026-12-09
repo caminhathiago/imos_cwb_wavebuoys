@@ -13,3 +13,4 @@ tests/
 __pycache__/
 scripts/nrt/auswaves/launchers/auswaves-pipelines.local.cmd
 AA_launchers/
+scripts/tools/
