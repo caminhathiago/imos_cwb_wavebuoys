@@ -90,7 +90,8 @@ def previous_run_utc(root: Path) -> float | None:
 def late_raw_days(
     site: Site, root: Path, before: date, now: datetime, previous_run: float | None
 ) -> list[tuple[date, Path]]:
-    """Raw days before ``before`` (last LATE_MAX_DAYS) with records QC has not seen:
+    """Raw days up to ``before`` (the window start day, only partly in the window; last
+    LATE_MAX_DAYS) with records QC has not seen:
     (day, local qc file) where the local raw file is newer than its qc file, or has no qc
     file and was written after the previous QC run. File times only."""
     out = []
@@ -104,7 +105,7 @@ def late_raw_days(
                 now - timedelta(days=LATE_MAX_DAYS),
                 datetime.combine(before, datetime.min.time()),
             ):
-                if d >= before:
+                if d > before:  # the start day is only partly in the window
                     continue
 
                 raw = paths.local_path(
