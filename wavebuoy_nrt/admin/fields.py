@@ -28,6 +28,7 @@ class Field:
     required: bool = False
     choices: tuple[tuple[str, str], ...] = ()
     decimals: int = 6
+    blank_on: bool = False  # flag: an empty cell means on (alert_<kind> columns)
 
     @property
     def numeric(self) -> bool:
@@ -61,7 +62,35 @@ METADATA_FIELDS: list[Field] = [
         "send_alert_emails",
         "Send buoy alert emails",
         "flag",
-        "send_alert_emails: humidity / battery / position / transmission alerts",
+        "send_alert_emails: master switch for this site's buoy alert emails",
+    ),
+    Field(
+        "alert_geofence",
+        "Geofence alert",
+        "flag",
+        "alert_geofence: email when the buoy is outside the geofence (blank = on)",
+        blank_on=True,
+    ),
+    Field(
+        "alert_time_gap",
+        "Transmission-gap alert",
+        "flag",
+        "alert_time_gap: email when no data for time_cutoff hours (blank = on)",
+        blank_on=True,
+    ),
+    Field(
+        "alert_battery",
+        "Battery alert",
+        "flag",
+        "alert_battery: email when battery <= 3.8 V (Spotter; blank = on)",
+        blank_on=True,
+    ),
+    Field(
+        "alert_humidity",
+        "Humidity alert",
+        "flag",
+        "alert_humidity: email when internal humidity >= 70 % (Spotter; blank = on)",
+        blank_on=True,
     ),
     Field(
         "DeployLat",
@@ -85,10 +114,9 @@ METADATA_FIELDS: list[Field] = [
         "search_rad",
         "Geofence radius (m)",
         "float",
-        "search_rad: out-of-radius alert and watch-circle QC",
+        "search_rad: geofence (alert and watch-circle QC); empty = none, e.g. drifters",
         0.1,
         None,
-        True,
         decimals=1,
     ),
     Field(
@@ -143,6 +171,21 @@ METADATA_FIELDS: list[Field] = [
 ]
 
 METADATA_READONLY = ("name", "region", "type")
+
+# the 'Alerts settings' section (all buoys_metadata columns)
+ALERT_TOGGLES = {
+    "geofence": "alert_geofence",
+    "time_gap": "alert_time_gap",
+    "battery": "alert_battery",
+    "humidity": "alert_humidity",
+}
+ALERT_COLUMNS = (
+    "send_alert_emails",
+    *ALERT_TOGGLES.values(),
+    "search_rad",
+    "time_cutoff",
+    "alert_emails",
+)
 
 
 # ---------------------------------------------------------------------------

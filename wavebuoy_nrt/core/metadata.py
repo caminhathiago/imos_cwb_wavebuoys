@@ -4,12 +4,16 @@ Trimmed schema (buoys_metadata_dev.csv), one row per site:
 
     name, region, enable_pipeline, process_aodn, send_aodn, serial, type, datawell_name,
     version, sofar_token, DeployLoc, DeployLat, DeployLon, DeployDepth, time_cutoff,
-    search_rad, send_alert_emails, alert_emails, wmo_id, wigos_id, qc_config_id
+    search_rad, send_alert_emails, alert_emails, wmo_id, wigos_id, qc_config_id,
+    alert_geofence, alert_time_gap, alert_battery, alert_humidity
 
 * ``region`` (wa, vic, ...) -> folder / website file / timezone via core/regions.py;
 * ``enable_pipeline`` = 1 puts the site in the AusWaves chain (sites stay in the file while
   a buoy is offline); AODN additionally needs ``process_aodn`` (build) / ``send_aodn`` (push);
-* the Datawell receiver folder is ``DATAWELL_DATAPATH`` (.env), not a column.
+* the Datawell receiver folder is ``DATAWELL_DATAPATH`` (.env), not a column;
+* ``alert_<kind>`` (geofence, time_gap, battery, humidity): 0 = no email for that
+  alert (still checked and logged); 1 / blank / no column = on. ``send_alert_emails``
+  stays the master switch.
 
 The old full schema (web_path, website_filename, datawell_datapath, no enable_pipeline) is
 still read, so the live file keeps working until it is replaced.
@@ -17,8 +21,9 @@ still read, so the live file keeps working until it is replaced.
 
 from __future__ import annotations
 
+import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
@@ -27,6 +32,9 @@ from dotenv import load_dotenv
 from wavebuoy_nrt.core import paths, regions
 
 load_dotenv()
+
+# per-alert email switches: buoys_metadata column alert_<kind>
+ALERT_KINDS = ("geofence", "time_gap", "battery", "humidity")
 
 METADATA_FILE_NAME = "buoys_metadata.csv"
 
@@ -163,6 +171,8 @@ class Site:
     deploy_loc: str | None = None
     wmo_id: str | None = None
     wigos_id: str | None = None
+    # per-alert email switches (alert_<kind> columns; blank -> on)
+    alert_toggles: dict[str, bool] = field(default_factory=dict)
 
     @property
     def is_drifter(self) -> bool:
@@ -188,6 +198,23 @@ class Site:
     def alerts_enabled(self) -> bool:
         """send_alert_emails from buoys_metadata.csv; always on while the test override is set."""
         return self.send_alert_emails or bool(override_alert_emails())
+
+    def alert_on(self, kind: str) -> bool:
+        """Email this alert kind (geofence / time_gap / battery / humidity): the master
+        switch (alerts_enabled) and the site's alert_<kind> column (blank -> on)."""
+        return self.alerts_enabled and self.alert_toggles.get(kind, True)
+
+    @property
+    def has_geofence(self) -> bool:
+        """A geofence is defined: search_rad > 0 and a deployment position (not blank,
+        not 0, 0). Drifters leave search_rad blank -> no out-of-radius check."""
+        values = (self.search_rad, self.deploy_lat, self.deploy_lon)
+
+        return (
+            all(v is not None and math.isfinite(v) for v in values)
+            and self.search_rad > 0
+            and (self.deploy_lat, self.deploy_lon) != (0, 0)
+        )
 
     def __repr__(self) -> str:  # never print the token
         return f"Site(name={self.name!r}, serial={self.serial!r}, type={self.type!r}, region={self.region!r})"
@@ -275,6 +302,9 @@ def _site(row: dict) -> Site:
         deploy_loc=_opt_str(row.get("DeployLoc")),
         wmo_id=_id(row.get("wmo_id")),
         wigos_id=_opt_str(row.get("wigos_id")),
+        alert_toggles={
+            kind: _flag(row.get(f"alert_{kind}"), default=True) for kind in ALERT_KINDS
+        },
     )
 
 

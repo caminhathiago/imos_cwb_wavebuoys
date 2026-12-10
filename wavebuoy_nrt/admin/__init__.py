@@ -5,4 +5,4 @@ buoys_<region>.csv (used by scripts/tools/auswaves-admin.py).
 raise it for every build given to people (MAJOR.MINOR.PATCH).
 """
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"

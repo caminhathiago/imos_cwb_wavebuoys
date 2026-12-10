@@ -8,7 +8,11 @@
 * System (Spotter only): internal humidity >= 70 % and battery voltage <= 3.8 V,
   under the "three emails, then mute 7 days" rule.
 
-Alerts are only sent for sites with ``send_alert_emails == 1``; recipients come from
+Alerts are only sent for sites with ``send_alert_emails == 1`` and that alert's
+``alert_<kind>`` column on (geofence / time_gap / battery / humidity; blank = on);
+an alert switched off is still checked and logged. The out-of-radius check needs a
+geofence (``Site.has_geofence``: search_rad > 0 and a deployment position), so
+drifters (search_rad blank) are not judged. Recipients come from
 ``alert_emails`` in buoys_metadata.csv, else AUSWAVES_ALERT_FALLBACK_EMAILS.
 Testing: AUSWAVES_ALERT_OVERRIDE_EMAILS (if set) replaces the recipients of every
 site and enables alerts for all sites.
@@ -119,13 +123,19 @@ def time_gap_alert(
 
     subject = f"{site.name} buoy data >{matlab_num2str(site.time_cutoff)} hrs old"
     body = f"{site.name} buoy data last reported {matlab_num2str(dt_hours)}  hrs ago"
-    sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
+    on = site.alert_on("time_gap")
+    sent = _send_each(site, subject, body) if (send and on) else []
+    detail = f"last data {dt_hours:.2f} h ago" + ("" if on else "; email off")
 
-    return AlertResult("time_gap", True, sent, f"last data {dt_hours:.2f} h ago")
+    return AlertResult("time_gap", True, sent, detail)
 
 
 def radius_alert(site: Site, lat: float, lon: float, send: bool = True) -> AlertResult:
-    """Alert when the latest position is further than ``search_rad`` metres from deployment."""
+    """Alert when the latest position is further than ``search_rad`` metres from
+    deployment; not judged without a geofence (drifters: search_rad blank)."""
+    if not site.has_geofence:
+        return AlertResult("radius", False, [], "no geofence")
+
     dist = distance_m(site.deploy_lat, site.deploy_lon, lat, lon)
 
     if dist <= site.search_rad:
@@ -136,9 +146,11 @@ def radius_alert(site: Site, lat: float, lon: float, send: bool = True) -> Alert
         f"{site.name} buoy is {matlab_num2str(dist)} m from deployment location. "
         f"Current position is Lat={matlab_num2str(lat, 9)} Long={matlab_num2str(lon, 9)}."
     )
-    sent = _send_each(site, subject, body) if (send and site.alerts_enabled) else []
+    on = site.alert_on("geofence")
+    sent = _send_each(site, subject, body) if (send and on) else []
+    detail = f"{dist:.1f} m from deployment" + ("" if on else "; email off")
 
-    return AlertResult("radius", True, sent, f"{dist:.1f} m from deployment")
+    return AlertResult("radius", True, sent, detail)
 
 
 def system_alerts(
@@ -184,18 +196,23 @@ def system_alerts(
     for kind, subject, body in checks:
         key = f"{site.name}|{kind}"
 
+        if not site.alert_on(kind):
+            off = f"alert_{kind}=0" if site.alerts_enabled else "send_alert_emails=0"
+            results.append(AlertResult(kind, True, [], f"not sent ({off})"))
+            continue
+
         if not state.should_send(key, now_utc):
             results.append(AlertResult(kind, True, [], "muted (3-email rule)"))
             continue
 
         sent = []
 
-        if send and site.alerts_enabled:
+        if send:
             sent = _send_each(site, subject, body)
             muted = state.record_sent(key, now_utc)
             detail = "sent; now muted for 7 days" if muted else "sent"
         else:
-            detail = "not sent (send_alert_emails=0)" if send else "not sent (dry run)"
+            detail = "not sent (dry run)"
 
         results.append(AlertResult(kind, True, sent, detail))
 
