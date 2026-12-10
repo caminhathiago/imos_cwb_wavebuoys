@@ -12,19 +12,25 @@
   Problems *inside* a run are reported by the scripts themselves (ops email) and by
   auswaves-launcher-check.ps1; the watchdog only answers "is it running at all?".
   (It cannot report the VM itself being down.)
+
+  -NoAodn  only the AusWaves chain is checked (machine without the "AODN chain" task;
+           register-tasks.ps1 -NoAodn passes it)
 #>
 param(
     [string] $RepoDir = 'C:\cwb\imos_cwb_wavebuoys',
     [string] $LocalRoot = '',
     [int] $MaxAgeMinutes = 135,
-    [switch] $NoEmail
+    [switch] $NoEmail,
+    [switch] $NoAodn
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'auswaves-common.ps1')
 
 $Chain = @('sofar-raw', 'datawell-raw', 'omc-raw', 'qc', 'sofar-proc', 'datawell-proc', 'omc-proc',
            'buoys-csv-publish', 'alerts', 'mem-plots') | ForEach-Object { "auswaves-$_" }
-$Chain += @('aodn-netcdf', 'aodn-ftp-push')   # AODN chain (own task)
+if (-not $NoAodn) {
+    $Chain += @('aodn-netcdf', 'aodn-ftp-push')   # AODN chain (own task)
+}
 
 $envVars = Read-DotEnv -Path (Join-Path $RepoDir '.env')
 $root = Get-LocalRoot -Env $envVars -Override $LocalRoot
