@@ -20,7 +20,7 @@ from pathlib import Path
 
 from wavebuoy_nrt.auswaves.buoys_csv import read_states
 from wavebuoy_nrt.core import paths, regions
-from wavebuoy_nrt.core.chains import running_chains
+from wavebuoy_nrt.core.chains import AUSWAVES_CHAIN, running_chains
 from wavebuoy_nrt.core.storage import AusWavesStorage
 from wavebuoy_nrt.admin import qcconfig
 from wavebuoy_nrt.admin.csvtable import CsvTable
@@ -148,6 +148,7 @@ class EditSession:
             self.docs[r.folder] = Document(r.folder, "website", "label", store)
 
         self.positions: dict[str, Position] = {}
+        self.system: dict[str, dict] = {}  # site key -> row of status_<region>.csv
         self._auto: set[tuple[str, str, str]] = set()
         self._qc_checked: dict[tuple[int, int], str | None] = {}
         self._qc_keep: set[int] = set()  # new configs kept although no site uses them
@@ -162,6 +163,35 @@ class EditSession:
 
         if positions:
             self.positions = self._latest_positions()
+            self.system = self._buoy_status()
+
+    def _buoy_status(self) -> dict[str, dict]:
+        """Humidity / battery per site (status_<region>.csv written by auswaves-alerts)."""
+        import io
+
+        import pandas as pd
+
+        out = {}
+
+        for r in regions.REGIONS.values():
+            try:
+                content = self.storage.read_bytes(paths.alerts_status_relpath(r.folder))
+            except Exception as e:
+                logger.warning("buoy status of %s not read: %s", r.folder, e)
+                continue
+
+            if not content:
+                continue
+
+            df = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False)
+
+            for row in df.to_dict("records"):
+                out[f"{r.folder}/{row['site']}"] = row
+
+        return out
+
+    def system_status(self, site: "Site") -> dict | None:
+        return self.system.get(site.key)
 
     def _latest_positions(self) -> dict[str, Position]:
         """Newest reported position per site (buoys_csv_state files written by the proc scripts)."""
@@ -599,11 +629,15 @@ class EditSession:
             )
             return report
 
-        running = running_chains(self.local_root, datetime.now().astimezone())
+        # only the AusWaves chain writes a file edited here (buoys_<region>.csv)
+        running = running_chains(
+            self.local_root, datetime.now().astimezone(), (AUSWAVES_CHAIN,)
+        )
 
         if running and not force:
             report.refused = (
-                f"a chain is running ({', '.join(running)}); it may overwrite buoys_<region>.csv. "
+                f"the AusWaves chain is running ({', '.join(running)}); its publisher may overwrite "
+                "buoys_<region>.csv. "
                 "Save again after it ends."
             )
             return report

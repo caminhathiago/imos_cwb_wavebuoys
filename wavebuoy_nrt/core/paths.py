@@ -232,6 +232,13 @@ def alerts_state_relpath(region: str, instrument: str) -> str:
     return f"{region}/{ALERTS_STATE}/alerts_{region}_{instrument}.csv"
 
 
+def alerts_status_relpath(region: str) -> str:
+    """<region>/alerts_state/status_<region>.csv: the latest buoy status per site as seen
+    by auswaves-alerts (newest data, humidity, battery, alert flags); read by AusWaves Admin.
+    """
+    return f"{region}/{ALERTS_STATE}/status_{region}.csv"
+
+
 def ops_state_relpath(writer: str) -> str:
     """alerts_state/ops/ops_<writer>.csv (one file per writer; the watchdog's own
     ops_watchdog.csv stays local: it reports on its machine)."""

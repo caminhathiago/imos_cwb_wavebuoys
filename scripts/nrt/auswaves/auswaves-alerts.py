@@ -14,13 +14,20 @@ Per site, in order:
                then muted 7 days;
   report     one status line per site in the run log.
 
+After all sites: <region>/alerts_state/status_<region>.csv -- per site the newest data
+time, humidity, battery voltage and the humidity / battery alert flags (S3 + local), for
+AusWaves Admin. A full run (no -s, all types) rewrites the file; a partial run only
+updates its own sites' rows.
+
 Usage: python auswaves-alerts.py [-s Site ...] [--types sofar omc datawell] [--no-email]
                                  [--ignore-upstream]
 """
 
 from __future__ import annotations
 
+import io
 import sys
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -39,6 +46,8 @@ from wavebuoy_nrt.ingest.status import (
     sofar_status,
 )
 from wavebuoy_nrt.monitoring.alerts import (
+    BATTERY_THRESHOLD,
+    HUMIDITY_THRESHOLD,
     AlertOutcome,
     radius_alert,
     system_alerts,
@@ -262,6 +271,9 @@ def main(run: logs.RunLog, args) -> None:
         ),
     )
     mute_states: dict[str, MuteState] = {}  # system alerts, one file per region (sofar)
+    status_rows: dict[str, list[dict]] = defaultdict(
+        list
+    )  # region -> status_<region>.csv
 
     def process(site: Site, ctx) -> None:
         ctx.at("upstream")
@@ -293,9 +305,99 @@ def main(run: logs.RunLog, args) -> None:
             log=ctx.at("alerts"),
         )
         report(run, site, status, alerts, upstream, now)
+        status_rows[site.region].append(status_row(site, status, now))
 
     for_each_site(run, sites, process)
     save_mute_states(run, mute_states)
+    full = not args.sites and set(args.types) == set(TYPES)
+    save_status_files(run, storage, status_rows, full)
+
+
+STATUS_COLUMNS = [
+    "site",
+    "type",
+    "newest_data_utc",
+    "humidity",
+    "battery_voltage",
+    "system_reported_utc",
+    "humidity_alert",
+    "battery_alert",
+    "checked_utc",
+]
+
+
+def _utc(t) -> str:
+    return "" if t is None else pd.Timestamp(t).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def status_row(site: Site, status: BuoyStatus, now: datetime) -> dict:
+    """One row of status_<region>.csv; the alert flags use the thresholds of the
+    humidity / battery alerts (monitoring/alerts.py)."""
+    hum, bat = status.humidity, status.battery_voltage
+    hum = None if hum is None or pd.isna(hum) else float(hum)
+    bat = None if bat is None or pd.isna(bat) else float(bat)
+
+    return {
+        "site": site.name,
+        "type": site.type,
+        "newest_data_utc": _utc(status.newest_time),
+        "humidity": "" if hum is None else f"{hum:g}",
+        "battery_voltage": "" if bat is None else f"{bat:g}",
+        "system_reported_utc": status.system_reported_at or "",
+        "humidity_alert": int(hum is not None and hum >= HUMIDITY_THRESHOLD),
+        "battery_alert": int(bat is not None and bat <= BATTERY_THRESHOLD),
+        "checked_utc": _utc(now),
+    }
+
+
+def save_status_files(
+    run: logs.RunLog,
+    storage: AusWavesStorage,
+    rows: dict[str, list[dict]],
+    full: bool,
+) -> None:
+    """Write <region>/alerts_state/status_<region>.csv (a partial run keeps the rows of
+    the sites it did not check)."""
+    log = run.run_logger("status")
+
+    for region, region_rows in rows.items():
+        relpath = paths.alerts_status_relpath(region)
+
+        try:
+            new = pd.DataFrame(region_rows, columns=STATUS_COLUMNS)
+
+            if not full:
+                existing = storage.read_bytes(relpath)
+
+                if existing:
+                    old = pd.read_csv(
+                        io.BytesIO(existing), dtype=str, keep_default_na=False
+                    )
+                    old = old[~old["site"].isin(new["site"])]
+                    new = pd.concat([old.astype(str), new.astype(str)])
+
+            content = (
+                new.sort_values("site")[STATUS_COLUMNS]
+                .to_csv(index=False, lineterminator="\n")
+                .encode("utf-8")
+            )
+            result = storage.write_bytes(relpath, content)
+
+            for err in result.errors:
+                log.warning(
+                    f"{relpath}: {err}",
+                    extra={
+                        "error_type": (
+                            "S3PutFailed"
+                            if err.startswith("S3")
+                            else "LocalWriteFailed"
+                        )
+                    },
+                )
+        except Exception as e:
+            log.error(
+                f"could not save {relpath}: {type(e).__name__}: {e}", exc_info=True
+            )
 
 
 def save_mute_states(run: logs.RunLog, mute_states: dict[str, MuteState]) -> None:
