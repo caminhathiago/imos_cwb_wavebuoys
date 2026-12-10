@@ -17,6 +17,8 @@ buoys_csv_state/buoys_<region>_omc.csv for the publisher.
 
 Usage: python auswaves-omc-proc.py [-s Site ...] [--dry-run] [--no-email] [--after ISO]
        [--refresh-flags-from ISO]   (after re-running auswaves-qc.py --start ISO for older data)
+       [--rebuild-from ISO]         (rewrite every row from ISO on, e.g. after DeployLat/Lon
+                                     or raw_data changed)
 """
 
 from __future__ import annotations
@@ -105,8 +107,19 @@ def parse_args():
         help="refresh the QF_* fields of archived rows from this time (ISO, UTC) instead of "
         "the last 48 h, e.g. after re-running auswaves-qc.py --start for that period",
     )
+    p.add_argument(
+        "--rebuild-from",
+        default=None,
+        help="rebuild every row from this time (ISO, UTC) from raw_data and replace the "
+        "archived rows (values, position, BuoyID and flags), e.g. after the deployment "
+        "position (DeployLat/DeployLon) changed",
+    )
+    args = p.parse_args()
 
-    return p.parse_args()
+    if args.rebuild_from and (args.after or args.refresh_flags_from):
+        p.error("--rebuild-from replaces --after / --refresh-flags-from")
+
+    return args
 
 
 def main(run: logs.RunLog, args) -> None:
@@ -126,7 +139,13 @@ def main(run: logs.RunLog, args) -> None:
 
     def process(site: Site, ctx) -> None:
         window = proc.plan_processing_window(
-            storage, site, now, args.after, ctx.at("plan"), args.refresh_flags_from
+            storage,
+            site,
+            now,
+            args.after,
+            ctx.at("plan"),
+            args.refresh_flags_from,
+            args.rebuild_from,
         )
         inputs = extract(storage, site, window, now, ctx.at("extract"))
         rows = transform(site, inputs, window, ctx.at("transform"))
