@@ -186,7 +186,7 @@
         "data_centre_email": "{data_centre_email}",
         "Conventions": "CF-1.6",
         "standard_name_vocabulary": "NetCDF Climate and Forecast CF Standard Name Table Version 78",
-        "history": "this file was file created on: {time_coverage_end}",
+        "history": "this file was created on: {time_coverage_end}",
         "project": "{project}",
         "naming_authority": "{naming_authority}",
         "citation": "The citation to be used in publications using the dataset should follow the format: \"Integrated Marine Observing System, [year-of-data-downloaded], Wave buoys Observations - Australia - near real-time, Downloaded from [url] on [date-of-download]\"",

@@ -224,7 +224,7 @@ def assign_attributes(
         "geospatial_lon_min": float(np.nanmin(ds["LONGITUDE"].values)),
         "geospatial_lon_max": float(np.nanmax(ds["LONGITUDE"].values)),
         "date_created": now,
-        "history": f"this file was file created on: {now}",
+        "history": f"this file was created on: {now}",
     }
 
     return ds
