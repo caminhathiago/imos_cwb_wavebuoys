@@ -19,29 +19,33 @@ REM     (python.exe missing, import error, crash before its own error handling)
 REM
 REM Exit codes: 0 ok, 1 site errors, 2 run failed, 3 did not start/report.
 REM
-REM Optional overrides (environment variables, e.g. for testing):
-REM   AUSWAVES_PYTHON       python.exe              (default: VM venv below)
-REM   AUSWAVES_REPO_DIR     repository folder       (default: C:\cwb\imos_cwb_wavebuoys)
-REM   AUSWAVES_LOCAL_ROOT   local root for the launcher logs/checks (default: from .env)
+REM Repository: the one this file is in (scripts\nrt\auswaves\launchers -> 4 levels up).
+REM
+REM Settings, all in the repository .env (one settings file per machine; a variable
+REM already set in the environment wins, e.g. for a one-off test):
+REM   AUSWAVES_PYTHON       python.exe to run the scripts with  (REQUIRED; no default)
+REM                         full path, or relative to the repository folder, e.g.
+REM                         AUSWAVES_PYTHON='.imos_cwb_wavebuoys\Scripts\python.exe'
+REM   AUSWAVES_LOCAL_ROOT   local root for the launcher logs/checks
+REM                         (default: AUSWAVES_LOCAL_BASE + AUSWAVES_AWS_S3_PREFIX)
 REM   AUSWAVES_EXTRA_ARGS   extra arguments for every script (e.g. --no-email)
 REM   AUSWAVES_LAUNCHER_NO_EMAIL=1   the launcher check does not email
 REM   AUSWAVES_ARGS_<name>  extra arguments for one script only, e.g.
 REM                         AUSWAVES_ARGS_alerts=--no-email
-REM
-REM Machine-specific settings: if auswaves-pipelines.local.cmd exists next to this file
-REM (git-ignored; e.g. a developer PC), it is called first and may set any of the
-REM variables above. The VM does not need one.
+REM (auswaves-pipelines.local.cmd is no longer used.)
 REM ===========================================================================
-setlocal EnableExtensions
-if exist "%~dp0auswaves-pipelines.local.cmd" call "%~dp0auswaves-pipelines.local.cmd"
+setlocal EnableExtensions DisableDelayedExpansion
+for %%I in ("%~dp0..\..\..\..") do set "REPO_DIR=%%~fI"
+set "LAUNCHER_DIR=%~dp0"
+if "%LAUNCHER_DIR:~-1%"=="\" set "LAUNCHER_DIR=%LAUNCHER_DIR:~0,-1%"
 
-set "PYTHON_EXEC=C:\venvs\.cwb_aodn_nrt\Scripts\python.exe"
-set "REPO_DIR=C:\cwb\imos_cwb_wavebuoys"
-if defined AUSWAVES_PYTHON set "PYTHON_EXEC=%AUSWAVES_PYTHON%"
-if defined AUSWAVES_REPO_DIR set "REPO_DIR=%AUSWAVES_REPO_DIR%"
+REM ---- settings from .env (single source of truth, same file as the Python code)
+set "LOCAL_ROOT="
+for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command ". '%LAUNCHER_DIR%\auswaves-common.ps1'; Get-LauncherSettings -RepoDir '%REPO_DIR%'"`) do set "%%A=%%B"
+set "PYTHON_EXEC=%AUSWAVES_PYTHON%"
 
 set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
-set "LAUNCHER_DIR=%SCRIPT_DIR%\launchers"
+
 set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts mem-plots"
 set "CHAIN_AODN=aodn-netcdf aodn-ftp-push"
 set "PYTHONUTF8=1"
@@ -55,19 +59,27 @@ if "%~1"=="" (
     exit /b 2
 )
 
-REM ---- local root (single source of truth: .env, same as the Python code)
-if defined AUSWAVES_LOCAL_ROOT (
-    set "LOCAL_ROOT=%AUSWAVES_LOCAL_ROOT%"
-) else (
-    for /f "usebackq delims=" %%R in (`powershell -NoProfile -ExecutionPolicy Bypass -Command ". '%LAUNCHER_DIR%\auswaves-common.ps1'; Get-LocalRoot -Env (Read-DotEnv -Path '%REPO_DIR%\.env')"`) do set "LOCAL_ROOT=%%R"
-)
 if not defined LOCAL_ROOT (
-    echo [ERROR] could not determine the local root from %REPO_DIR%\.env
+    echo [ERROR] could not read the settings / local root from %REPO_DIR%\.env
     exit /b 3
 )
 set "LOG_DIR=%LOCAL_ROOT%\log_files\launcher"
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 set "HISTORY=%LOG_DIR%\launcher_history.log"
+
+if exist "%LAUNCHER_DIR%\auswaves-pipelines.local.cmd" (
+    echo [%DATE% %TIME%] WARNING auswaves-pipelines.local.cmd is ignored: settings are read from %REPO_DIR%\.env >> "%HISTORY%"
+)
+if not defined PYTHON_EXEC (
+    echo [ERROR] AUSWAVES_PYTHON is not set in %REPO_DIR%\.env
+    echo [%DATE% %TIME%] ERROR AUSWAVES_PYTHON is not set in %REPO_DIR%\.env - nothing run >> "%HISTORY%"
+    exit /b 3
+)
+if not exist "%PYTHON_EXEC%" (
+    echo [ERROR] python not found: %PYTHON_EXEC% ^(AUSWAVES_PYTHON in .env^)
+    echo [%DATE% %TIME%] ERROR python not found: %PYTHON_EXEC% ^(AUSWAVES_PYTHON in .env^) - nothing run >> "%HISTORY%"
+    exit /b 3
+)
 
 pushd "%REPO_DIR%" || (echo [ERROR] repository folder not found: %REPO_DIR% & exit /b 3)
 

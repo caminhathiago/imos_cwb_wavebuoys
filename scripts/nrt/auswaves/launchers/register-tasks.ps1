@@ -23,29 +23,29 @@
                  left as it is) and the watchdog does not check the AODN heartbeats
   The tasks wake the computer if it sleeps (when wake timers are allowed).
 
-  Repository and python: the tasks run auswaves-pipelines.bat of -RepoDir, which uses
-  launchers\auswaves-pipelines.local.cmd (git-ignored) if present, else its built-in VM
-  defaults (repo C:\cwb\imos_cwb_wavebuoys, python C:\venvs\.cwb_aodn_nrt). When -RepoDir is
-  not that default, the .local.cmd must set AUSWAVES_REPO_DIR to -RepoDir and
-  AUSWAVES_PYTHON to an existing python.exe -- checked before anything is registered.
+  Repository and python: the tasks run the repository this script is in (or -RepoDir).
+  The launcher takes python.exe from AUSWAVES_PYTHON in that repository's .env (full path,
+  or relative to the repository) -- checked before anything is registered.
 
-  AusWaves-only clone on the VM (e.g. C:\cwb\imos_cwb_wavebuoys_new, production AODN untouched):
-      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -RepoDir C:\cwb\imos_cwb_wavebuoys_new -NoAodn -WhatIf
-      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -RepoDir C:\cwb\imos_cwb_wavebuoys_new -NoAodn
+  AusWaves-only clone on the VM (production AODN untouched), from its launchers folder:
+      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -NoAodn -WhatIf
+      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -NoAodn
 
-  Developer PC example (repo elsewhere, settings in launchers\auswaves-pipelines.local.cmd):
-      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -RepoDir C:\Users\<you>\cwb\imos_cwb_wavebuoys -LoggedOnOnly
+  Developer PC example:
+      powershell -ExecutionPolicy Bypass -File register-tasks.ps1 -LoggedOnOnly
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string] $RepoDir = 'C:\cwb\imos_cwb_wavebuoys',
+    [string] $RepoDir = '',
     [string] $TaskFolder = '\auswaves\',
     [string] $User = "$env:USERDOMAIN\$env:USERNAME",
     [switch] $LoggedOnOnly,
     [switch] $NoAodn
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'auswaves-common.ps1')
 
+if (-not $RepoDir) { $RepoDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }
 $launchers = Join-Path $RepoDir 'scripts\nrt\auswaves\launchers'
 $bat = Join-Path $launchers 'auswaves-pipelines.bat'
 $watchdog = Join-Path $launchers 'auswaves-watchdog.ps1'
@@ -55,22 +55,17 @@ foreach ($f in @($bat, $watchdog, (Join-Path $RepoDir '.env'))) {
 $RepoDir = (Resolve-Path $RepoDir).Path.TrimEnd('\')
 
 # ---------------------------------------------------------------- launcher settings
-# what auswaves-pipelines.bat will use: its VM defaults, overridden by the .local.cmd
-$launcherRepo = 'C:\cwb\imos_cwb_wavebuoys'
-$launcherPython = 'C:\venvs\.cwb_aodn_nrt\Scripts\python.exe'
-$localCmd = Join-Path $launchers 'auswaves-pipelines.local.cmd'
-if (Test-Path $localCmd) {
-    foreach ($line in Get-Content -Path $localCmd) {
-        if ($line -match '^\s*set\s+"?AUSWAVES_REPO_DIR=([^"]+)"?\s*$') { $launcherRepo = $Matches[1].Trim() }
-        if ($line -match '^\s*set\s+"?AUSWAVES_PYTHON=([^"]+)"?\s*$') { $launcherPython = $Matches[1].Trim() }
-    }
-}
-if ($launcherRepo.TrimEnd('\') -ne $RepoDir) {
-    throw ("the launcher would run the repository $launcherRepo, not -RepoDir $RepoDir. " +
-           "Create $localCmd with:`n  set `"AUSWAVES_REPO_DIR=$RepoDir`"`n  set `"AUSWAVES_PYTHON=<python.exe of this clone's venv>`"")
+# what auswaves-pipelines.bat will use: AUSWAVES_PYTHON from this repository's .env
+$dotEnv = Join-Path $RepoDir '.env'
+$launcherPython = Resolve-Python -Value (Read-DotEnv -Path $dotEnv)['AUSWAVES_PYTHON'] -RepoDir $RepoDir
+if (-not $launcherPython) {
+    throw "AUSWAVES_PYTHON is not set in $dotEnv (e.g. AUSWAVES_PYTHON='.imos_cwb_wavebuoys\Scripts\python.exe')"
 }
 if (-not (Test-Path $launcherPython)) {
-    throw "python not found: $launcherPython (AUSWAVES_PYTHON in $localCmd)"
+    throw "python not found: $launcherPython (AUSWAVES_PYTHON in $dotEnv)"
+}
+if (Test-Path (Join-Path $launchers 'auswaves-pipelines.local.cmd')) {
+    Write-Warning 'launchers\auswaves-pipelines.local.cmd is no longer used (settings come from .env); you can delete it'
 }
 
 function New-RepeatingTrigger {

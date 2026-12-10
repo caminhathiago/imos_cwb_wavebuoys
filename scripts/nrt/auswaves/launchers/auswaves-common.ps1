@@ -2,6 +2,7 @@
 #
 #   Read-DotEnv      KEY="value" pairs from the repo .env (same file the Python code reads)
 #   Get-LocalRoot    AUSWAVES_LOCAL_BASE + AUSWAVES_AWS_S3_PREFIX  (e.g. G:\auswaves_py_dev)
+#   Get-LauncherSettings  KEY=value lines (python, step args, local root) for the .bat launcher
 #   Send-OpsEmail    email AUSWAVES_OPS_EMAILS under the "three emails, then mute 7 days" rule
 #                    (same rule and CSV format as wavebuoy_nrt/core/mute.py, one file per writer)
 #
@@ -41,6 +42,40 @@ function Get-LocalRoot {
     $prefix = $Env['AUSWAVES_AWS_S3_PREFIX']
     if (-not $base -or -not $prefix) { throw "AUSWAVES_LOCAL_BASE / AUSWAVES_AWS_S3_PREFIX not set in .env" }
     return (Join-Path $base ($prefix.Trim().Trim('/', '\'))).Replace('/', '\')
+}
+
+# launcher settings read from .env by auswaves-pipelines.bat (a variable already set in the
+# process environment wins, e.g. for a one-off test)
+$LauncherKeys = @('AUSWAVES_PYTHON', 'AUSWAVES_EXTRA_ARGS', 'AUSWAVES_LAUNCHER_NO_EMAIL', 'AUSWAVES_LOCAL_ROOT')
+
+function Resolve-Python {
+    <# AUSWAVES_PYTHON as a full path (a relative path is relative to the repo folder). #>
+    param([string] $Value, [Parameter(Mandatory)] [string] $RepoDir)
+    if (-not $Value) { return '' }
+    $p = $Value.Replace('/', '\')
+    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $RepoDir $p }
+    return $p
+}
+
+function Get-LauncherSettings {
+    <#
+      KEY=value lines for auswaves-pipelines.bat: the launcher keys above and every
+      AUSWAVES_ARGS_<step> from .env (process environment first), AUSWAVES_PYTHON as a full
+      path, plus LOCAL_ROOT (AUSWAVES_LOCAL_ROOT, else AUSWAVES_LOCAL_BASE + prefix).
+    #>
+    param([Parameter(Mandatory)] [string] $RepoDir)
+    $envVars = Read-DotEnv -Path (Join-Path $RepoDir '.env')
+    $keys = @($LauncherKeys) + @($envVars.Keys | Where-Object { $_ -like 'AUSWAVES_ARGS_*' })
+    $out = [ordered]@{}
+    foreach ($k in $keys) {
+        $v = [Environment]::GetEnvironmentVariable($k)
+        if (-not $v) { $v = $envVars[$k] }
+        if ($v) { $out[$k] = $v }
+    }
+    if ($out.Contains('AUSWAVES_PYTHON')) { $out['AUSWAVES_PYTHON'] = Resolve-Python -Value $out['AUSWAVES_PYTHON'] -RepoDir $RepoDir }
+    $override = if ($out.Contains('AUSWAVES_LOCAL_ROOT')) { $out['AUSWAVES_LOCAL_ROOT'] } else { '' }
+    $out['LOCAL_ROOT'] = Get-LocalRoot -Env $envVars -Override $override
+    foreach ($k in $out.Keys) { "$k=$($out[$k])" }
 }
 
 function Split-Emails {

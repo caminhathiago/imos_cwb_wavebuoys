@@ -17,7 +17,7 @@
            register-tasks.ps1 -NoAodn passes it)
 #>
 param(
-    [string] $RepoDir = 'C:\cwb\imos_cwb_wavebuoys',
+    [string] $RepoDir = '',   # default: the repository this script is in
     [string] $LocalRoot = '',
     [int] $MaxAgeMinutes = 135,
     [switch] $NoEmail,
@@ -25,6 +25,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'auswaves-common.ps1')
+if (-not $RepoDir) { $RepoDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }
 
 $Chain = @('sofar-raw', 'datawell-raw', 'omc-raw', 'qc', 'sofar-proc', 'datawell-proc', 'omc-proc',
            'buoys-csv-publish', 'alerts', 'mem-plots') | ForEach-Object { "auswaves-$_" }
