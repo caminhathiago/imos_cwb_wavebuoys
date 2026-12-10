@@ -1,6 +1,6 @@
 python-dotenv
 xarray
-pandas
+pandas<3  # pandas 3 (Copy-on-Write: read-only arrays) breaks the QC; lift once the code is pandas-3-safe
 netCDF4
 setuptools
 pytest
