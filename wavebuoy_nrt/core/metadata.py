@@ -135,8 +135,10 @@ def fallback_alert_emails() -> list[str]:
 
 
 def override_alert_emails() -> list[str]:
-    """Testing only: when AUSWAVES_ALERT_OVERRIDE_EMAILS is set, every buoy alert goes
-    to this list (and only this list), whatever buoys_metadata.csv says."""
+    """Testing only: when AUSWAVES_ALERT_OVERRIDE_EMAILS is set (';' or ',' separated),
+    every buoy alert that is sent goes to this list (and only this list) instead of the
+    site's alert_emails. It does not switch alerts on: send_alert_emails and the
+    alert_<kind> columns of buoys_metadata.csv still decide what is sent."""
     return _split_emails(os.getenv("AUSWAVES_ALERT_OVERRIDE_EMAILS"))
 
 
@@ -196,8 +198,9 @@ class Site:
 
     @property
     def alerts_enabled(self) -> bool:
-        """send_alert_emails from buoys_metadata.csv; always on while the test override is set."""
-        return self.send_alert_emails or bool(override_alert_emails())
+        """send_alert_emails from buoys_metadata.csv (the test override only replaces the
+        recipients, see alert_recipients)."""
+        return self.send_alert_emails
 
     def alert_on(self, kind: str) -> bool:
         """Email this alert kind (geofence / time_gap / battery / humidity): the master

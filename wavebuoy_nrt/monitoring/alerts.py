@@ -14,8 +14,8 @@ an alert switched off is still checked and logged. The out-of-radius check needs
 geofence (``Site.has_geofence``: search_rad > 0 and a deployment position), so
 drifters (search_rad blank) are not judged. Recipients come from
 ``alert_emails`` in buoys_metadata.csv, else AUSWAVES_ALERT_FALLBACK_EMAILS.
-Testing: AUSWAVES_ALERT_OVERRIDE_EMAILS (if set) replaces the recipients of every
-site and enables alerts for all sites.
+Testing: AUSWAVES_ALERT_OVERRIDE_EMAILS (if set; ';' or ',' separated) replaces the
+recipients of every site; which alerts are sent still follows buoys_metadata.csv.
 """
 
 from __future__ import annotations
