@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from wavebuoy_nrt.core import paths
+from wavebuoy_nrt.core import env, paths
 
 LOCAL_TZ = ZoneInfo("Australia/Perth")
 NAMESPACE = "wavebuoy_nrt"  # every module logger of the package (core, ingest, monitoring, auswaves)
@@ -267,6 +267,7 @@ class RunLog:
             f"host: {socket.gethostname()} | git commit: {_git_commit()} | python: {sys.version.split()[0]}"
         )
         log.info(f"args: {' '.join(sys.argv[1:]) or '-'}")
+        log.info(f"environment: {env.describe()} | S3 prefix: {paths.get_prefix()}")
 
         for k, v in info.items():
             log.info(f"{k}: {v}")

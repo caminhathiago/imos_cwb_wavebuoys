@@ -29,7 +29,6 @@ from pathlib import Path
 import netCDF4
 import numpy as np
 import pandas as pd
-from dotenv import load_dotenv
 
 SKIP_GLOBALS = {
     "date_created",
@@ -47,7 +46,9 @@ FILL_LIMIT = 1e30
 
 
 def default_ours() -> Path:
-    load_dotenv()
+    from wavebuoy_nrt.core.env import load_environment  # .env + .env.<AUSWAVES_ENV>
+
+    load_environment()
     base = os.getenv("AUSWAVES_LOCAL_BASE", "G:/")
     prefix = (os.getenv("AUSWAVES_AWS_S3_PREFIX") or "auswaves/").strip().strip("/")
 

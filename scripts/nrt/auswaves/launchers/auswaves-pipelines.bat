@@ -21,8 +21,10 @@ REM Exit codes: 0 ok, 1 site errors, 2 run failed, 3 did not start/report.
 REM
 REM Repository: the one this file is in (scripts\nrt\auswaves\launchers -> 4 levels up).
 REM
-REM Settings, all in the repository .env (one settings file per machine; a variable
-REM already set in the environment wins, e.g. for a one-off test):
+REM Settings, in the repository .env + .env.<AUSWAVES_ENV> (test / prod overlay, see
+REM wavebuoy_nrt\core\env.py; a variable already set in the environment wins, e.g. a one-off
+REM   set AUSWAVES_ENV=test && auswaves-pipelines.bat chain):
+REM   AUSWAVES_ENV          test / prod: which overlay is read (default: .env only)
 REM   AUSWAVES_PYTHON       python.exe to run the scripts with  (REQUIRED; no default)
 REM                         full path, or relative to the repository folder, e.g.
 REM                         AUSWAVES_PYTHON='.imos_cwb_wavebuoys\Scripts\python.exe'
@@ -85,11 +87,11 @@ pushd "%REPO_DIR%" || (echo [ERROR] repository folder not found: %REPO_DIR% & ex
 
 set "WORST=0"
 if /i "%~1"=="chain" (
-    echo [%DATE% %TIME%] CHAIN START >> "%HISTORY%"
+    echo [%DATE% %TIME%] CHAIN START env=%AUSWAVES_ENV% >> "%HISTORY%"
     for %%S in (%CHAIN%) do call :run %%S
     call :log_chain_end CHAIN
 ) else if /i "%~1"=="aodn" (
-    echo [%DATE% %TIME%] AODN CHAIN START >> "%HISTORY%"
+    echo [%DATE% %TIME%] AODN CHAIN START env=%AUSWAVES_ENV% >> "%HISTORY%"
     for %%S in (%CHAIN_AODN%) do call :run %%S
     call :log_chain_end "AODN CHAIN"
 ) else (

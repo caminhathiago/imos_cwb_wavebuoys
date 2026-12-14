@@ -1,6 +1,6 @@
 # Shared helpers for the AusWaves launcher scripts (dot-source this file).
 #
-#   Read-DotEnv      KEY="value" pairs from the repo .env (same file the Python code reads)
+#   Read-DotEnv      KEY="value" pairs from the repo .env + .env.<AUSWAVES_ENV> (as the Python code)
 #   Get-LocalRoot    AUSWAVES_LOCAL_BASE + AUSWAVES_AWS_S3_PREFIX  (e.g. G:\auswaves_py_dev)
 #   Get-LauncherSettings  KEY=value lines (python, step args, local root) for the .bat launcher
 #   Send-OpsEmail    email AUSWAVES_OPS_EMAILS under the "three emails, then mute 7 days" rule
@@ -11,6 +11,34 @@
 Set-StrictMode -Version 2.0
 
 function Read-DotEnv {
+    <#
+      .env layered with .env.<AUSWAVES_ENV> next to it (test / prod; the overlay wins), as
+      wavebuoy_nrt/core/env.py. AUSWAVES_ENV: process environment, else .env. No AUSWAVES_ENV:
+      .env only. A test environment pointing at the production prefix / AODN server throws.
+    #>
+    param([Parameter(Mandatory)] [string] $Path)
+    $vars = Read-DotEnvFile -Path $Path
+    $envName = [Environment]::GetEnvironmentVariable('AUSWAVES_ENV')
+    if (-not $envName -and $vars.ContainsKey('AUSWAVES_ENV')) { $envName = $vars['AUSWAVES_ENV'] }
+    if ($envName) {
+        $envName = $envName.Trim().ToLower()
+        if (@('test', 'prod') -notcontains $envName) { throw "AUSWAVES_ENV='$envName': expected test or prod" }
+        $overlay = Join-Path (Split-Path $Path -Parent) ".env.$envName"
+        if (Test-Path $overlay) {
+            $o = Read-DotEnvFile -Path $overlay
+            foreach ($k in $o.Keys) { $vars[$k] = $o[$k] }
+        }
+        $vars['AUSWAVES_ENV'] = $envName
+        if ($envName -eq 'test') {
+            $prefix = ("" + $vars['AUSWAVES_AWS_S3_PREFIX']).Trim().Trim('/') + '/'
+            if ($prefix -eq 'auswaves/') { throw "AUSWAVES_ENV=test but AUSWAVES_AWS_S3_PREFIX is production (auswaves/)" }
+            if (("" + $vars['AODN_FTP_TARGET']).Trim().ToLower() -eq 'aodn') { throw "AUSWAVES_ENV=test but AODN_FTP_TARGET=aodn" }
+        }
+    }
+    return $vars
+}
+
+function Read-DotEnvFile {
     param([Parameter(Mandatory)] [string] $Path)
     $vars = @{}
     if (-not (Test-Path $Path)) { throw ".env not found: $Path" }
@@ -75,6 +103,8 @@ function Get-LauncherSettings {
     if ($out.Contains('AUSWAVES_PYTHON')) { $out['AUSWAVES_PYTHON'] = Resolve-Python -Value $out['AUSWAVES_PYTHON'] -RepoDir $RepoDir }
     $override = if ($out.Contains('AUSWAVES_LOCAL_ROOT')) { $out['AUSWAVES_LOCAL_ROOT'] } else { '' }
     $out['LOCAL_ROOT'] = Get-LocalRoot -Env $envVars -Override $override
+    # the environment the Python steps will load too (exported to them by the .bat)
+    if ($envVars.ContainsKey('AUSWAVES_ENV')) { $out['AUSWAVES_ENV'] = $envVars['AUSWAVES_ENV'] }
     foreach ($k in $out.Keys) { "$k=$($out[$k])" }
 }
 

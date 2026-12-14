@@ -7,6 +7,8 @@ tests/
 
 
 .env
+.env.*
+!.env.example
 *.pyc
 *.pyc
 /test
