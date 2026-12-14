@@ -8,6 +8,10 @@ Variables, dtypes, encodings, CF time and attributes follow the current producti
             TEMP_quality_control]; timeSeries
   spectral  TIME, FREQUENCY, LATITUDE, LONGITUDE, A1, B1, A2, B2, ENERGY, [WATCH_CIRCLE_flag]
 
+Optional variables (.env, global; missing / blank = on): AODN_WATCH_CIRCLE_FLAG = 0 leaves
+out WATCH_CIRCLE_flag (bulk + spectral), AODN_TEMP = 0 leaves out TIME_TEMP / TEMP /
+TEMP_quality_control (bulk) -- see variable_switches().
+
 Only the summary QC flags are written. ``fingerprint`` hashes the content without the
 attributes that change on every build (date_created, history), so an unchanged month is
 neither rewritten nor re-delivered.
@@ -111,6 +115,22 @@ TIME_VALID_RANGE = (0.0, 90000.0)  # days since 1950 (as production)
 EPOCH = pd.Timestamp("1950-01-01T00:00:00Z")
 
 
+WATCH_CIRCLE_ENV = "AODN_WATCH_CIRCLE_FLAG"
+TEMP_ENV = "AODN_TEMP"
+
+
+def _switch(name: str) -> bool:
+    """.env on/off switch: 0 / false / no / off = off; missing or blank = on."""
+    value = (os.getenv(name) or "").strip().lower()
+
+    return value not in ("0", "false", "no", "off")
+
+
+def variable_switches() -> dict[str, bool]:
+    """Optional netCDF variables: {"watch_circle": ..., "temperature": ...} from .env."""
+    return {"watch_circle": _switch(WATCH_CIRCLE_ENV), "temperature": _switch(TEMP_ENV)}
+
+
 def _days_since_1950(t: pd.Series) -> np.ndarray:
     return ((pd.to_datetime(t, utc=True) - EPOCH) / pd.Timedelta(days=1)).to_numpy(
         dtype=np.float64
@@ -121,8 +141,16 @@ def _var(values, name: str) -> np.ndarray:
     return np.asarray(values).astype(DTYPES.get(name, np.asarray(values).dtype))
 
 
-def bulk_dataset(waves: pd.DataFrame, temp: pd.DataFrame) -> xr.Dataset:
+def bulk_dataset(
+    waves: pd.DataFrame,
+    temp: pd.DataFrame,
+    watch_circle: bool = True,
+    temperature: bool = True,
+) -> xr.Dataset:
+    """``watch_circle`` / ``temperature`` False: WATCH_CIRCLE_flag / the TIME_TEMP, TEMP and
+    TEMP_quality_control variables are left out."""
     present = [v for v in WAVE_VARS if v in waves and not waves[v].isna().all()]
+    flags = ["waves_qc"] + (["position_qc"] if watch_circle else [])
     ds = xr.Dataset(
         coords={
             "TIME": ("TIME", _days_since_1950(waves["time"])),
@@ -131,10 +159,10 @@ def bulk_dataset(waves: pd.DataFrame, temp: pd.DataFrame) -> xr.Dataset:
         }
     )
 
-    for v in present + [c for c in ("waves_qc", "position_qc") if c in waves]:
+    for v in present + [c for c in flags if c in waves]:
         ds[AODN_NAMES[v]] = ("TIME", _var(waves[v], AODN_NAMES[v]))
 
-    if temp is not None and not temp.empty:
+    if temperature and temp is not None and not temp.empty:
         ds = ds.assign_coords(TIME_TEMP=("TIME_TEMP", _days_since_1950(temp["time"])))
         ds["TEMP"] = ("TIME_TEMP", _var(temp["sst"], "TEMP"))
         ds["TEMP_quality_control"] = (
@@ -147,7 +175,8 @@ def bulk_dataset(waves: pd.DataFrame, temp: pd.DataFrame) -> xr.Dataset:
     return ds
 
 
-def spectral_dataset(spec: pd.DataFrame) -> xr.Dataset:
+def spectral_dataset(spec: pd.DataFrame, watch_circle: bool = True) -> xr.Dataset:
+    """``watch_circle`` False: WATCH_CIRCLE_flag is left out."""
     # as production: last spectrum's axis
     axis = np.asarray(spec["frequency"].iloc[-1], dtype=float)
 
@@ -174,7 +203,7 @@ def spectral_dataset(spec: pd.DataFrame) -> xr.Dataset:
         arr = np.vstack([on_axis(f, x) for f, x in zip(spec["frequency"], spec[v])])
         ds[AODN_NAMES[v]] = (("TIME", "FREQUENCY"), arr.astype(np.float32))
 
-    if "position_qc" in spec:
+    if watch_circle and "position_qc" in spec:
         ds["WATCH_CIRCLE_flag"] = (
             "TIME",
             _var(spec["position_qc"], "WATCH_CIRCLE_flag"),

@@ -49,9 +49,22 @@ FILL_LIMIT = 1e30
 def default_ours() -> Path:
     load_dotenv()
     base = os.getenv("AUSWAVES_LOCAL_BASE", "G:/")
-    prefix = (os.getenv("AODN_AWS_S3_PREFIX") or "aodn_dev/").strip().strip("/")
+    prefix = (os.getenv("AUSWAVES_AWS_S3_PREFIX") or "auswaves/").strip().strip("/")
 
     return Path(base) / prefix
+
+
+def site_of(f: Path) -> str:
+    """Site folder of a product: <site>/aodn_nrt/YYYY/<file> (else the parent folder)."""
+    return f.parents[2].name if f.parent.parent.name == "aodn_nrt" else f.parent.name
+
+
+def find_products(ours: Path) -> list[Path]:
+    """<region>/<site>/aodn_nrt/YYYY/*.nc under the AusWaves local root (a fast glob, the tree
+    also holds raw_data / mem_plot); any *.nc below --ours otherwise."""
+    files = sorted(ours.glob("*/*/aodn_nrt/*/*.nc"))
+
+    return files or sorted(ours.rglob("*.nc"))
 
 
 def read_nc(path: Path) -> dict:
@@ -251,7 +264,8 @@ def parse_args():
         "--ours",
         type=Path,
         default=None,
-        help="folder with the new netCDFs (default: AUSWAVES_LOCAL_BASE / AODN prefix)",
+        help="folder with the new netCDFs (default: AUSWAVES_LOCAL_BASE / AusWaves prefix, "
+        "products under <region>/<site>/aodn_nrt/YYYY/)",
     )
     p.add_argument(
         "-s", "--sites", nargs="+", default=None, help="site folder names to compare"
@@ -272,10 +286,10 @@ def main() -> int:
     for f in args.prod.rglob("*.nc"):
         prod_index.setdefault(f.name, f)
 
-    files = sorted(ours.rglob("*.nc"))
+    files = find_products(ours)
 
     if args.sites:
-        files = [f for f in files if f.parent.name in args.sites]
+        files = [f for f in files if site_of(f) in args.sites]
 
     if args.month:
         files = [f for f in files if f"_{args.month}01_" in f.name]

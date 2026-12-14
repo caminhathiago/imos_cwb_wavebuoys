@@ -1,4 +1,4 @@
-"""AODN -- monthly netCDF products (bulk + spectra) from raw_data + qc -> aodn_dev/ (S3 + local).
+"""AODN -- monthly netCDF products (bulk + spectra) from raw_data + qc -> <region>/<site>/aodn_nrt/YYYY/.
 
 Own scheduled task (after the AusWaves chain). Every product month is rebuilt from scratch
 from the archived raw_data and QC flags, so the same inputs always give the same file; a
@@ -18,14 +18,20 @@ Per site, in order:
                  (QC flags are refreshed over 48 h), whichever is earlier;
   EXTRACT +  raw_data + qc of each month (aodn/transform.py: Sofar embedded only) ->
   TRANSFORM  xarray dataset (aodn/dataset.py) + attributes (aodn/metadata.py);
-  LOAD       <region>/<Site>/<file>.nc under the AODN prefix -- S3 first, then local;
-             netcdf_products_report.csv updated once per run;
+  LOAD       <region>/<site>/aodn_nrt/YYYY/<file>.nc under the AusWaves prefix (the same
+             tree as raw_data / text_archive) -- S3 first, then local;
+             aodn_state/netcdf_products_report.csv updated once per run;
   report     one status line per site.
 
 Products: bulk (Sofar, Datawell, OMC), spectral (Sofar; Datawell only when
 AUSWAVES_DATAWELL_SPECTRA=1). Data before 18:00 site-local on the
 first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. The FTP push to AODN
 is the next step of the AODN task (aodn-ftp-push.py).
+
+Optional variables (.env, global, missing / blank = on): AODN_WATCH_CIRCLE_FLAG = 0 leaves out
+WATCH_CIRCLE_flag and the watch_circle / watch_circle_unit attributes; AODN_TEMP = 0 leaves out
+TIME_TEMP / TEMP / TEMP_quality_control. Only the months a run builds change (the current
+month, from scratch), so a switch applies to the current and later months.
 
 Usage: python aodn-netcdf.py [-s Site ...] [--instruments sofar datawell omc]
                              [--products bulk spectral] [--from ISO] [--dry-run] [--no-email]
@@ -43,7 +49,6 @@ from wavebuoy_nrt.aodn import dataset as D
 from wavebuoy_nrt.aodn import metadata as M
 from wavebuoy_nrt.aodn import report as R
 from wavebuoy_nrt.aodn import transform as T
-from wavebuoy_nrt.aws.s3 import AusWavesS3
 from wavebuoy_nrt.core import logs, paths
 from wavebuoy_nrt.core.cli import base_parser, local_root, make_storage, parse_utc
 from wavebuoy_nrt.core.metadata import Site, load_sites
@@ -195,6 +200,7 @@ def build_month(
     report,
     now,
     log,
+    switches: dict[str, bool],
 ) -> dict | None:
     dep = M.deployment_for(deps, month)
 
@@ -216,14 +222,19 @@ def build_month(
         return None
 
     ds = (
-        D.bulk_dataset(tables.waves, tables.temp)
+        D.bulk_dataset(tables.waves, tables.temp, **switches)
         if product == "bulk"
-        else D.spectral_dataset(tables.waves)
+        else D.spectral_dataset(tables.waves, switches["watch_circle"])
     )
     ds = D.assign_attributes(
         ds,
         product,
-        M.global_attributes(site, dep, product, watch_circle_attr(site)),
+        M.global_attributes(
+            site,
+            dep,
+            product,
+            watch_circle_attr(site) if switches["watch_circle"] else None,
+        ),
         site.type,
     )
     name = M.file_name(product, site, dep, month)
@@ -306,7 +317,8 @@ def parse_args():
 def main(run: logs.RunLog, args) -> None:
     now = datetime.now(timezone.utc)
     raw_storage = make_storage(args)
-    out_storage = aodn_storage(args)
+    out_storage = raw_storage  # products live in the AusWaves tree (<site>/aodn_nrt/)
+    switches = D.variable_switches()
     sites, skipped, drifters = [], [], []
 
     for instrument in args.instruments:
@@ -339,6 +351,11 @@ def main(run: logs.RunLog, args) -> None:
         )
         + str(out_storage.local_root),
         raw=("local" if raw_storage.dry_run else f"S3 {paths.get_prefix()}"),
+        variables=(
+            f"WATCH_CIRCLE_flag {'on' if switches['watch_circle'] else 'off'} "
+            f"({D.WATCH_CIRCLE_ENV}) | TEMP {'on' if switches['temperature'] else 'off'} "
+            f"({D.TEMP_ENV})"
+        ),
     )
 
     if skipped:
@@ -392,6 +409,7 @@ def main(run: logs.RunLog, args) -> None:
                     report,
                     now,
                     ctx.at("build"),
+                    switches,
                 )
 
                 if r is None:
