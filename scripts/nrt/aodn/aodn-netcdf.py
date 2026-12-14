@@ -71,21 +71,11 @@ FIRST_STREAM = {
     "datawell": ("0xF25", None),
     "omc": ("waves", None),
 }
-AODN_PREFIX_ENV = "AODN_AWS_S3_PREFIX"
 DEPLOY_START_HOUR = 18  # data from 18:00 site-local on the deployment-sheet date
 
 
-def aodn_storage(args) -> AusWavesStorage:
-    prefix = (os.getenv(AODN_PREFIX_ENV) or "aodn_dev/").strip().strip("/") + "/"
-    root = paths.get_local_root(args.local_base).parent / prefix.rstrip("/")
-
-    return AusWavesStorage(
-        s3=None if args.dry_run else AusWavesS3(), local_root=root, prefix=prefix
-    )
-
-
-def nc_relpath(site: Site, name: str) -> str:
-    return f"{site.region}/{site.name.replace('_', '')}/{name}"
+def nc_relpath(site: Site, month: pd.Period, name: str) -> str:
+    return paths.aodn_nrt_relpath(site.region, site.name, month.year, name)
 
 
 # =============================================================================
@@ -239,7 +229,7 @@ def build_month(
     name = M.file_name(product, site, dep, month)
     fp = D.fingerprint(ds)
     old = report[report["file"] == name]
-    relpath = nc_relpath(site, name)
+    relpath = nc_relpath(site, month, name)
     row = {
         "file": name,
         "region": site.region,

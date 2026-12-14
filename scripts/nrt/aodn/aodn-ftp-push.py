@@ -1,7 +1,7 @@
 """AODN -- push new / changed monthly netCDF products to the AODN FTP server.
 
-Runs in the AODN task after aodn-netcdf.py. Delivery is driven by netcdf_products_report.csv
-(AODN root, S3 + local): a file is sent when its content ``fingerprint`` differs from the
+Runs in the AODN task after aodn-netcdf.py. Delivery is driven by
+aodn_state/netcdf_products_report.csv (AusWaves prefix, S3 + local): a file is sent when its content ``fingerprint`` differs from the
 ``delivered_fingerprint`` of its last successful push, so an unchanged month is never
 re-sent and a failed push is retried on the next run.
 
@@ -14,7 +14,7 @@ Sites: enable_pipeline = 1 AND process_aodn = 1 AND send_aodn = 1 (buoys_metadat
 Per site, in order:
   plan       report rows of the site whose fingerprint was not delivered yet (written to
              S3 by aodn-netcdf, i.e. s3_ok);
-  EXTRACT    each file from the AODN prefix (S3);
+  EXTRACT    each file from <region>/<site>/aodn_nrt/YYYY/ (S3);
   TRANSFORM  integrity check: the bytes open as netCDF and hold a TIME variable;
   LOAD       FTPS upload, then the server's file size must equal the local size ->
              delivered_utc / delivered_fingerprint set in the report, saved after every
@@ -47,7 +47,6 @@ from wavebuoy_nrt.core.storage import AusWavesStorage
 
 SCRIPT = "aodn-ftp-push"
 INSTRUMENTS = ("sofar", "datawell", "omc")
-AODN_PREFIX_ENV = "AODN_AWS_S3_PREFIX"
 
 
 @dataclass
@@ -57,15 +56,18 @@ class PushOutcome:
 
 
 def aodn_storage(args) -> AusWavesStorage:
-    """The AODN prefix (S3 + local), as aodn-netcdf.py; S3 is read even in --dry-run."""
-    prefix = (os.getenv(AODN_PREFIX_ENV) or "aodn_dev/").strip().strip("/") + "/"
-    root = paths.get_local_root(args.local_base).parent / prefix.rstrip("/")
-
-    return AusWavesStorage(s3=AusWavesS3(), local_root=root, prefix=prefix)
+    """The AusWaves prefix (S3 + local), where aodn-netcdf.py writes the products and the
+    report; S3 is read even in --dry-run."""
+    return AusWavesStorage(
+        s3=AusWavesS3(), local_root=paths.get_local_root(args.local_base)
+    )
 
 
 def nc_relpath(row: pd.Series) -> str:
-    return f"{row['region']}/{row['site'].replace('_', '')}/{row['file']}"
+    """<region>/<site>/aodn_nrt/YYYY/<file> (YYYY from the report's month, e.g. 2026-12)."""
+    return paths.aodn_nrt_relpath(
+        row["region"], row["site"], str(row["month"])[:4], row["file"]
+    )
 
 
 # =============================================================================
@@ -106,7 +108,7 @@ def extract(storage: AusWavesStorage, row: pd.Series) -> bytes:
     data = storage.read_bytes(nc_relpath(row))
 
     if not data:
-        raise FileNotFoundError(f"{nc_relpath(row)} not found under the AODN prefix")
+        raise FileNotFoundError(f"{nc_relpath(row)} not found (S3)")
 
     return data
 

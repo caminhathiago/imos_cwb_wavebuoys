@@ -29,6 +29,8 @@ QC = "qc"
 MEM_PLOT = "mem_plot"
 BUOYS_CSV_STATE = "buoys_csv_state"
 ALERTS_STATE = "alerts_state"
+AODN_NRT = "aodn_nrt"
+AODN_STATE = "aodn_state"
 STATE = "state"
 LOG_FILES = "log_files"
 
@@ -154,6 +156,16 @@ def mem_plot_relpath(region: str, site: str, t: datetime) -> str:
 
 def mem_plot_dir(region: str, site: str) -> str:
     return f"{region}/{site}/{MEM_PLOT}/"
+
+
+def aodn_nrt_relpath(region: str, site: str, year: int | str, file_name: str) -> str:
+    """<region>/<site>/aodn_nrt/YYYY/<AODN file name> (monthly AODN netCDF products)."""
+    return f"{region}/{site}/{AODN_NRT}/{year}/{file_name}"
+
+
+def aodn_report_relpath() -> str:
+    """aodn_state/netcdf_products_report.csv (AODN build + delivery log, all sites)."""
+    return f"{AODN_STATE}/netcdf_products_report.csv"
 
 
 # 0xF80 position_qc is in the waves files

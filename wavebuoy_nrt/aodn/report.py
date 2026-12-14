@@ -1,4 +1,5 @@
-"""netcdf_products_report.csv: one row per AODN netCDF file (S3 + local, at the AODN root).
+"""aodn_state/netcdf_products_report.csv: one row per AODN netCDF file (S3 + local, under the
+AusWaves prefix; the files themselves are <region>/<site>/aodn_nrt/YYYY/<file>).
 
 Audit trail and delivery log in one: what each monthly file contains (records, time range,
 flag counts), its content fingerprint and when it was built / written; the FTP push (later)
@@ -12,9 +13,10 @@ import io
 
 import pandas as pd
 
+from wavebuoy_nrt.core import paths
 from wavebuoy_nrt.core.storage import AusWavesStorage, WriteResult
 
-REPORT = "netcdf_products_report.csv"
+REPORT = paths.aodn_report_relpath()
 COLUMNS = [
     "file",
     "region",
