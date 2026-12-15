@@ -244,6 +244,13 @@ def alerts_state_relpath(region: str, instrument: str) -> str:
     return f"{region}/{ALERTS_STATE}/alerts_{region}_{instrument}.csv"
 
 
+def health_summary_relpath(region: str) -> str:
+    """<region>/alerts_state/health_summary_<region>.csv: per site the last daily health
+    summary (humidity / battery over 24 h) of auswaves-alerts -- the day it was done, the
+    24 h statistics and whether it was emailed."""
+    return f"{region}/{ALERTS_STATE}/health_summary_{region}.csv"
+
+
 def alerts_status_relpath(region: str) -> str:
     """<region>/alerts_state/status_<region>.csv: the latest buoy status per site as seen
     by auswaves-alerts (newest data, humidity, battery, alert flags); read by AusWaves Admin.

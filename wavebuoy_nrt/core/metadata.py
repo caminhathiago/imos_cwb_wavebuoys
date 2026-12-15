@@ -13,7 +13,9 @@ Trimmed schema (buoys_metadata_dev.csv), one row per site:
 * the Datawell receiver folder is ``DATAWELL_DATAPATH`` (.env), not a column;
 * ``alert_<kind>`` (geofence, time_gap, battery, humidity): 0 = no email for that
   alert (still checked and logged); 1 / blank / no column = on. ``send_alert_emails``
-  stays the master switch.
+  stays the master switch of the site;
+* .env AUSWAVES_ALERT_HUMIDITY / AUSWAVES_ALERT_BATTERY = 0 switch that alert off for
+  every site (still checked and logged); missing / blank / 1 = the site's columns decide.
 
 The old full schema (web_path, website_filename, datawell_datapath, no enable_pipeline) is
 still read, so the live file keeps working until it is replaced.
@@ -35,6 +37,22 @@ load_dotenv()
 
 # per-alert email switches: buoys_metadata column alert_<kind>
 ALERT_KINDS = ("geofence", "time_gap", "battery", "humidity")
+
+# global switches (.env) for every site: 0 / false / no / off = no email for that alert
+GLOBAL_ALERT_ENV = {
+    "humidity": "AUSWAVES_ALERT_HUMIDITY",
+    "battery": "AUSWAVES_ALERT_BATTERY",
+}
+_OFF_VALUES = {"0", "false", "no", "off"}
+
+
+def global_alert_on(kind: str) -> bool:
+    """The .env master switch of ``kind`` (missing / blank = on; kinds without one: on)."""
+    name = GLOBAL_ALERT_ENV.get(kind)
+    value = (os.getenv(name) or "").strip().lower() if name else ""
+
+    return value not in _OFF_VALUES
+
 
 METADATA_FILE_NAME = "buoys_metadata.csv"
 
@@ -203,9 +221,27 @@ class Site:
         return self.send_alert_emails
 
     def alert_on(self, kind: str) -> bool:
-        """Email this alert kind (geofence / time_gap / battery / humidity): the master
-        switch (alerts_enabled) and the site's alert_<kind> column (blank -> on)."""
-        return self.alerts_enabled and self.alert_toggles.get(kind, True)
+        """Email this alert kind (geofence / time_gap / battery / humidity): the .env
+        switch of the kind (humidity / battery), the site's master switch
+        (alerts_enabled) and its alert_<kind> column (blank -> on)."""
+        return (
+            global_alert_on(kind)
+            and self.alerts_enabled
+            and self.alert_toggles.get(kind, True)
+        )
+
+    def alert_off_reason(self, kind: str) -> str | None:
+        """Why ``kind`` is not emailed for this site (None = it is)."""
+        if not global_alert_on(kind):
+            return f"{GLOBAL_ALERT_ENV[kind]}=0"
+
+        if not self.alerts_enabled:
+            return "send_alert_emails=0"
+
+        if not self.alert_toggles.get(kind, True):
+            return f"alert_{kind}=0"
+
+        return None
 
     @property
     def has_geofence(self) -> bool:

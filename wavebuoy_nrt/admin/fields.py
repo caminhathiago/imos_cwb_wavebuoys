@@ -82,14 +82,16 @@ METADATA_FIELDS: list[Field] = [
         "alert_battery",
         "Battery alert",
         "flag",
-        "alert_battery: email when battery <= 3.8 V (Spotter; blank = on)",
+        "alert_battery: daily summary email (10:00 AWST) when the 24 h battery min or "
+        "mean <= 3.8 V (Spotter; blank = on)",
         blank_on=True,
     ),
     Field(
         "alert_humidity",
         "Humidity alert",
         "flag",
-        "alert_humidity: email when internal humidity >= 70 % (Spotter; blank = on)",
+        "alert_humidity: daily summary email (10:00 AWST) when the 24 h internal "
+        "humidity max or mean >= 70 % (Spotter; blank = on)",
         blank_on=True,
     ),
     Field(

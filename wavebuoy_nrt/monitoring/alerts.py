@@ -5,12 +5,15 @@
   ``num2str`` number formatting, one email per recipient, sent on *every* run
   while the condition holds. (The Datawell variant now uses the site name
   instead of MATLAB's hard-coded "Development site".)
-* System (Spotter only): internal humidity >= 70 % and battery voltage <= 3.8 V,
-  under the "three emails, then mute 7 days" rule.
+* Daily health summary (Spotter only): once a day, at 10:00 AWST, the 24 h of system
+  records up to then (raw_data/system, about one per hour) -> one email per buoy when the
+  internal humidity max or mean is >= 70 % and / or the battery voltage min or mean is
+  <= 3.8 V; nothing wrong -> no email.
 
 Alerts are only sent for sites with ``send_alert_emails == 1`` and that alert's
-``alert_<kind>`` column on (geofence / time_gap / battery / humidity; blank = on);
-an alert switched off is still checked and logged. The out-of-radius check needs a
+``alert_<kind>`` column on (geofence / time_gap / battery / humidity; blank = on), and
+for humidity / battery the .env switch AUSWAVES_ALERT_HUMIDITY / AUSWAVES_ALERT_BATTERY
+not 0; an alert switched off is still checked and logged. The out-of-radius check needs a
 geofence (``Site.has_geofence``: search_rad > 0 and a deployment position), so
 drifters (search_rad blank) are not judged. Recipients come from
 ``alert_emails`` in buoys_metadata.csv, else AUSWAVES_ALERT_FALLBACK_EMAILS.
@@ -25,16 +28,18 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import pandas as pd
 from pyproj import Geod
 
 from wavebuoy_nrt.core.mail import send_email
 from wavebuoy_nrt.core.metadata import Site
-from wavebuoy_nrt.core.mute import MuteState
 
 logger = logging.getLogger(__name__)
 
-HUMIDITY_THRESHOLD = 70.0  # % (alert when >=)
-BATTERY_THRESHOLD = 3.8  # V (alert when <=)
+HUMIDITY_THRESHOLD = 70.0  # % (alert when the 24 h max or mean is >=)
+BATTERY_THRESHOLD = 3.8  # V (alert when the 24 h min or mean is <=)
+HEALTH_SUMMARY_HOUR = 10  # daily health summary at 10:00 AWST (24 h up to then)
+HEALTH_SUMMARY_TZ = "Australia/Perth"
 
 _GEOD = Geod(ellps="WGS84")
 
@@ -87,14 +92,16 @@ class AlertOutcome:
         """Call an alert function; record triggered alerts; an exception is logged, not raised."""
 
         try:
-            res = fn(*args)
-
-            for r in (res if isinstance(res, list) else [res]):
-                if r.triggered:
-                    self.notes.append(f"{r.kind}({r.detail}; sent {len(r.sent_to)})")
+            self.add(fn(*args))
         except Exception as e:
             self.failed = True
             log.error(f"{fn.__name__} failed: {type(e).__name__}: {e}", exc_info=True)
+
+    def add(self, res) -> None:
+        """Record the triggered alerts of one or more AlertResults."""
+        for r in res if isinstance(res, list) else [res]:
+            if r.triggered:
+                self.notes.append(f"{r.kind}({r.detail}; sent {len(r.sent_to)})")
 
     @property
     def summary(self) -> str:
@@ -153,67 +160,149 @@ def radius_alert(site: Site, lat: float, lon: float, send: bool = True) -> Alert
     return AlertResult("radius", True, sent, detail)
 
 
-def system_alerts(
+# =============================================================================
+# daily health summary (Sofar system data: humidity / battery)
+# =============================================================================
+
+
+def health_window(now_utc: datetime) -> tuple[pd.Timestamp, pd.Timestamp, str]:
+    """The latest summary window: the 24 h up to HEALTH_SUMMARY_HOUR (AWST) today, or
+    yesterday before that hour. Returns (start_utc, end_utc, summary date YYYY-MM-DD).
+    """
+    local = pd.Timestamp(now_utc).tz_convert(HEALTH_SUMMARY_TZ)
+    end = local.normalize() + pd.Timedelta(hours=HEALTH_SUMMARY_HOUR)
+
+    if local < end:
+        end -= pd.Timedelta(days=1)
+
+    end_utc = end.tz_convert("UTC")
+
+    return end_utc - pd.Timedelta(hours=24), end_utc, f"{end:%Y-%m-%d}"
+
+
+@dataclass
+class HealthStats:
+    """24 h statistics of one buoy's system records (NaN when no value)."""
+
+    readings: int
+    last_reported: pd.Timestamp | None
+    humidity_mean: float
+    humidity_min: float
+    humidity_max: float
+    humidity_n: int
+    battery_mean: float
+    battery_min: float
+    battery_max: float
+    battery_n: int
+
+    @classmethod
+    def from_records(cls, df: pd.DataFrame) -> "HealthStats":
+        h, b = df["humidity"].dropna(), df["battery_voltage"].dropna()
+
+        def _f(s, how):
+            return float(getattr(s, how)()) if len(s) else math.nan
+
+        return cls(
+            readings=len(df),
+            last_reported=df["reported_at"].max() if len(df) else None,
+            humidity_mean=_f(h, "mean"),
+            humidity_min=_f(h, "min"),
+            humidity_max=_f(h, "max"),
+            humidity_n=len(h),
+            battery_mean=_f(b, "mean"),
+            battery_min=_f(b, "min"),
+            battery_max=_f(b, "max"),
+            battery_n=len(b),
+        )
+
+    @property
+    def humidity_problem(self) -> bool:
+        """24 h maximum or mean >= HUMIDITY_THRESHOLD (NaN never triggers)."""
+        return (
+            self.humidity_max >= HUMIDITY_THRESHOLD
+            or self.humidity_mean >= HUMIDITY_THRESHOLD
+        )
+
+    @property
+    def battery_problem(self) -> bool:
+        """24 h minimum or mean <= BATTERY_THRESHOLD (NaN never triggers)."""
+        return (
+            self.battery_min <= BATTERY_THRESHOLD
+            or self.battery_mean <= BATTERY_THRESHOLD
+        )
+
+    def text(self, kind: str) -> str:
+        if kind == "humidity":
+            return (
+                f"mean {self.humidity_mean:.1f} %, min {self.humidity_min:.1f} %, "
+                f"max {self.humidity_max:.1f} % ({self.humidity_n} readings)"
+            )
+
+        return (
+            f"mean {self.battery_mean:.2f} V, min {self.battery_min:.2f} V, "
+            f"max {self.battery_max:.2f} V ({self.battery_n} readings)"
+        )
+
+
+# what triggered, as written in the subject and body (only the triggered ones are listed)
+_HEALTH_LABELS = {
+    "humidity": f"internal humidity > {matlab_num2str(HUMIDITY_THRESHOLD)}%",
+    "battery": f"battery < {matlab_num2str(BATTERY_THRESHOLD)}V",
+}
+
+
+def health_summary_alert(
     site: Site,
-    humidity: float | None,
-    battery_voltage: float | None,
-    reported_at: str,
-    state: MuteState,
-    now_utc: datetime,
+    stats: HealthStats,
+    start_utc: pd.Timestamp,
+    end_utc: pd.Timestamp,
     send: bool = True,
 ) -> list[AlertResult]:
-    """Humidity / battery alerts under the three-emails-then-mute rule."""
-    checks = []
-
-    if (
-        humidity is not None
-        and not math.isnan(humidity)
-        and humidity >= HUMIDITY_THRESHOLD
-    ):
-        checks.append(
-            (
-                "humidity",
-                f"{site.name} buoy internal humidity ≥{matlab_num2str(HUMIDITY_THRESHOLD)}%",
-                f"{site.name} buoy internal humidity is {matlab_num2str(humidity)}% (last reported {reported_at} UTC).",
-            )
+    """One email for the buoy listing every 24 h problem (humidity / battery) whose alert
+    is on; no problem -> no email. One AlertResult per problem."""
+    problems = [
+        k
+        for k, bad in (
+            ("humidity", stats.humidity_problem),
+            ("battery", stats.battery_problem),
         )
-
-    if (
-        battery_voltage is not None
-        and not math.isnan(battery_voltage)
-        and battery_voltage <= BATTERY_THRESHOLD
-    ):
-        checks.append(
-            (
-                "battery",
-                f"{site.name} buoy battery voltage ≤{matlab_num2str(BATTERY_THRESHOLD)} V",
-                f"{site.name} buoy battery voltage is {matlab_num2str(battery_voltage)} V (last reported {reported_at} UTC).",
-            )
+        if bad
+    ]
+    emailed = [k for k in problems if site.alert_on(k)]
+    results = [
+        AlertResult(
+            k, True, [], f"{stats.text(k)}; not sent ({site.alert_off_reason(k)})"
         )
+        for k in problems
+        if k not in emailed
+    ]
 
-    results = []
+    if not emailed:
+        return results
 
-    for kind, subject, body in checks:
-        key = f"{site.name}|{kind}"
+    start, end = (
+        t.tz_convert(HEALTH_SUMMARY_TZ).strftime("%Y-%m-%d %H:%M")
+        for t in (start_utc, end_utc)
+    )
+    subject = (
+        f"{site.name} health: "
+        + ", ".join(_HEALTH_LABELS[k] for k in emailed)
+        + f" (24 h to {end} AWST)"
+    )
+    lines = [
+        f"{site.name} daily health summary, 24 h from {start} to {end} AWST "
+        f"({stats.readings} system reports, last reported "
+        f"{stats.last_reported:%Y-%m-%d %H:%M} UTC).",
+        "",
+    ]
 
-        if not site.alert_on(kind):
-            off = f"alert_{kind}=0" if site.alerts_enabled else "send_alert_emails=0"
-            results.append(AlertResult(kind, True, [], f"not sent ({off})"))
-            continue
+    for k in emailed:
+        label = _HEALTH_LABELS[k]
+        lines.append(f"{label[0].upper()}{label[1:]}: {stats.text(k)}")
 
-        if not state.should_send(key, now_utc):
-            results.append(AlertResult(kind, True, [], "muted (3-email rule)"))
-            continue
+    sent = _send_each(site, subject, "\n".join(lines)) if send else []
+    detail = "sent" if send else "not sent (--no-email)"
 
-        sent = []
-
-        if send:
-            sent = _send_each(site, subject, body)
-            muted = state.record_sent(key, now_utc)
-            detail = "sent; now muted for 7 days" if muted else "sent"
-        else:
-            detail = "not sent (dry run)"
-
-        results.append(AlertResult(kind, True, sent, detail))
-
-    return results
+    return results + [
+        AlertResult(k, True, sent, f"{stats.text(k)}; {detail}") for k in emailed
+    ]

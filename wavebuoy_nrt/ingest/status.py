@@ -3,7 +3,9 @@
 Used by auswaves-alerts.py. One reader per instrument (all from raw_data), returning ``BuoyStatus``:
 
   sofar     newest raw_data/waves record (hdr or embedded) -> time + position;
-            newest raw_data/system record -> humidity / battery voltage
+            newest raw_data/system record -> humidity / battery voltage;
+            sofar_system_window: every raw_data/system record of a time window (the
+            daily health summary)
   omc       newest raw_data/waves record -> time (OMC sends no position)
   datawell  newest raw_data/0xF80 GPS fix -> time + position (as MATLAB
             buoy_search_radius_and_alert.m); falls back to the newest 0xF25 record for the time
@@ -24,7 +26,7 @@ import pandas as pd
 
 from wavebuoy_nrt.core.metadata import Site
 from wavebuoy_nrt.core.storage import AusWavesStorage
-from wavebuoy_nrt.ingest.archive import latest_raw_record
+from wavebuoy_nrt.ingest.archive import latest_raw_record, load_raw
 from wavebuoy_nrt.ingest.sources import datawell
 
 
@@ -103,6 +105,50 @@ def sofar_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoySta
         st.system_reported_at = str(system.get("reported_at"))
 
     return st
+
+
+SYSTEM_COLUMNS = {"humidity": "humidity", "batteryVoltage": "battery_voltage"}
+
+
+def sofar_system_window(
+    storages: list[AusWavesStorage],
+    site: Site,
+    start_utc: pd.Timestamp,
+    end_utc: pd.Timestamp,
+) -> pd.DataFrame:
+    """Sofar system records (raw_data/system) with start_utc <= reported_at < end_utc, from
+    every storage (S3 and the local copy; duplicates dropped), sorted by time. Columns:
+    reported_at (UTC), humidity, battery_voltage (NaN where missing)."""
+    days = list(
+        pd.date_range(start_utc.normalize(), end_utc.normalize(), freq="D").date
+    )
+    frames = [
+        load_raw(storage, site.region, site.name, "system", None, days)
+        for storage in storages
+    ]
+    frames = [f for f in frames if not f.empty and "reported_at" in f.columns]
+    columns = ["reported_at", *SYSTEM_COLUMNS.values()]
+
+    if not frames:
+        return pd.DataFrame(columns=columns)
+
+    df = pd.concat(frames, ignore_index=True)
+    out = pd.DataFrame(
+        {"reported_at": pd.to_datetime(df["reported_at"], utc=True, errors="coerce")}
+    )
+
+    for src, dst in SYSTEM_COLUMNS.items():
+        out[dst] = (
+            pd.to_numeric(df[src], errors="coerce") if src in df.columns else math.nan
+        )
+
+    out = out[(out["reported_at"] >= start_utc) & (out["reported_at"] < end_utc)]
+
+    return (
+        out.drop_duplicates("reported_at")
+        .sort_values("reported_at")
+        .reset_index(drop=True)[columns]
+    )
 
 
 def omc_status(storage: AusWavesStorage, site: Site, now: datetime) -> BuoyStatus:

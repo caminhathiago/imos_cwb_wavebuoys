@@ -1,11 +1,12 @@
-"""'Three emails, then mute for 7 days' state, shared by the system alerts
-(humidity / battery) and the ops error emails.
+"""'MAX_SENDS emails, then mute for MUTE_PERIOD' state of the ops error emails (12 emails,
+then 3 days; the buoy humidity / battery alerts are a daily summary instead, see
+monitoring/alerts.py).
 
-Rules (agreed):
-  * a key (alert or issue) may be emailed while not muted; each email counts;
-  * after the 3rd email the key is muted for 7 days and the counter resets;
-  * a muted key stays muted for the full 7 days even if the condition clears;
-  * an episode older than 7 days (last email > 7 days ago) starts counting from 0 again.
+Rules:
+  * a key (issue) may be emailed while not muted; each email counts;
+  * after the MAX_SENDS-th email the key is muted for MUTE_PERIOD and the counter resets;
+  * a muted key stays muted for the full MUTE_PERIOD even if the condition clears;
+  * an episode older than MUTE_PERIOD (last email longer ago) starts counting from 0 again.
 
 One CSV per writer, stored like the data: S3 first, then the local backup (read from S3,
 else the local copy) -- shared by any machine that runs the pipelines. An unreadable file
