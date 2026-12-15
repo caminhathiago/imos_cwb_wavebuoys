@@ -16,7 +16,9 @@ Per site, in order:
              S3 by aodn-netcdf, i.e. s3_ok);
   EXTRACT    each file from <region>/<site>/aodn_nrt/YYYY/ (S3);
   TRANSFORM  integrity check: the bytes open as netCDF and hold a TIME variable;
-  LOAD       FTPS upload, then the server's file size must equal the local size ->
+  LOAD       FTPS upload, then the server's file size must equal the local size (if the
+             server already took the file -- SIZE answers 550 -- the completed upload is
+             enough) ->
              delivered_utc / delivered_fingerprint set in the report, saved after every
              file (a run stopped part-way does not push the delivered files again);
              a file that fails is a warning (ops email) and stays pending;
@@ -126,8 +128,14 @@ def check(name: str, data: bytes) -> None:
 # =============================================================================
 
 
-def push(session: F.AodnFtp | None, name: str, data: bytes) -> None:
+def push(session: F.AodnFtp | None, name: str, data: bytes, log) -> None:
     size = session.put(name, data)
+
+    if size is None:
+        log.info(
+            f"{name}: upload completed; size check skipped (file already taken by the server)"
+        )
+        return
 
     if size != len(data):
         raise IOError(f"size on server {size} B != {len(data)} B")
@@ -230,8 +238,7 @@ def main(run: logs.RunLog, args) -> None:
                 check(row["file"], data)
 
                 if session is not None:
-                    ctx.at("push")
-                    push(session, row["file"], data)
+                    push(session, row["file"], data, ctx.at("push"))
                     delivered[row["file"]] = row["fingerprint"]
                     record_delivery(
                         storage,

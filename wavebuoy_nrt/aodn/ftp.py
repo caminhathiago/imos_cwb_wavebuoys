@@ -86,11 +86,20 @@ class AodnFtp:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def put(self, name: str, data: bytes) -> int:
-        """Upload ``data`` as ``name``; returns the size the server reports (checked by the caller)."""
-        self.ftp.storbinary(f"STOR {name}", io.BytesIO(data))
+    def put(self, name: str, data: bytes) -> int | None:
+        """Upload ``data`` as ``name``; returns the size the server reports (checked by the
+        caller), or None when the upload completed but the file is already gone (SIZE answers
+        550: AODN's incoming folder is watched and files are picked up within seconds).
+        A failed upload, or any other SIZE error, raises."""
+        self.ftp.storbinary(f"STOR {name}", io.BytesIO(data))  # raises unless 2xx
 
-        return int(self.ftp.size(name))
+        try:
+            return int(self.ftp.size(name))
+        except ftplib.error_perm as e:
+            if str(e).startswith("550"):
+                return None
+
+            raise
 
     def close(self) -> None:
         try:
