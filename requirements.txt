@@ -12,3 +12,4 @@ geopy
 pyarrow
 geopandas
 matplotlib
+psutil  # RAM / CPU line in the run-log footer (wavebuoy_nrt/core/resources.py; optional)
