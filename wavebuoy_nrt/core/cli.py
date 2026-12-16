@@ -55,7 +55,7 @@ def base_parser(description: str) -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="sites processed at the same time (scripts that support it: sofar-raw, "
-        "sofar-proc, qc); default AUSWAVES_WORKERS_<SCRIPT>, else AUSWAVES_WORKERS, else 1",
+        "sofar-proc, qc, aodn-netcdf); default AUSWAVES_WORKERS_<SCRIPT>, else AUSWAVES_WORKERS, else 1",
     )
 
     return p

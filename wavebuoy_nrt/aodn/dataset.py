@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import threading
 
 import numpy as np
 import pandas as pd
@@ -288,6 +289,11 @@ def fingerprint(ds: xr.Dataset) -> str:
     return h.hexdigest()[:16]
 
 
+# The netCDF4/HDF5 C library is not safe to call from several threads at once: aodn-netcdf
+# builds sites in threads, so files are written one at a time (a small part of the run).
+_NETCDF_LOCK = threading.Lock()
+
+
 def to_netcdf_bytes(ds: xr.Dataset, product: str) -> bytes:
     enc_rules = ENCODING[product]
     encoding = {v: dict(enc_rules.get(v, {})) for v in ds.variables}
@@ -303,7 +309,8 @@ def to_netcdf_bytes(ds: xr.Dataset, product: str) -> bytes:
     os.close(fd)
 
     try:
-        ds.to_netcdf(tmp, engine="netcdf4", encoding=encoding)
+        with _NETCDF_LOCK:
+            ds.to_netcdf(tmp, engine="netcdf4", encoding=encoding)
 
         with open(tmp, "rb") as fh:
             return fh.read()

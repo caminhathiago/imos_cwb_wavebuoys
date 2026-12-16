@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -94,6 +95,9 @@ def metadata_source(log=None) -> Path:
 
 
 _MIRRORED: dict[str, Path] = {}
+# threaded scripts (sites in threads) may ask for the same file at once: one thread mirrors
+# it, the others wait for it (else they race on replacing the local copy -> PermissionError)
+_MIRROR_LOCK = threading.Lock()
 
 
 def _mirror_from_s3(relpath: str, what: str = "buoys metadata") -> Path:
@@ -103,6 +107,14 @@ def _mirror_from_s3(relpath: str, what: str = "buoys metadata") -> Path:
     if relpath in _MIRRORED:
         return _MIRRORED[relpath]
 
+    with _MIRROR_LOCK:
+        if relpath in _MIRRORED:  # mirrored by another thread meanwhile
+            return _MIRRORED[relpath]
+
+        return _mirror_once(relpath, what)
+
+
+def _mirror_once(relpath: str, what: str) -> Path:
     import logging
 
     from wavebuoy_nrt.aws.s3 import AusWavesS3

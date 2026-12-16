@@ -23,6 +23,10 @@ Per site, in order:
              aodn_state/netcdf_products_report.csv updated once per run;
   report     one status line per site.
 
+Sites are independent (own raw_data / qc / product files), so several are built at the same
+time (--workers, AUSWAVES_WORKERS_AODN_NETCDF, else AUSWAVES_WORKERS; default 1): the run
+mostly waits on S3. The netCDF files themselves are written one at a time (dataset.py).
+
 Products: bulk (Sofar, Datawell, OMC), spectral (Sofar; Datawell only when
 AUSWAVES_DATAWELL_SPECTRA=1). Data before 18:00 site-local on the
 first deployment-sheet date (from the file name) are excluded. Drifters are not built yet. The FTP push to AODN
@@ -34,13 +38,15 @@ TIME_TEMP / TEMP / TEMP_quality_control. Only the months a run builds change (th
 month, from scratch), so a switch applies to the current and later months.
 
 Usage: python aodn-netcdf.py [-s Site ...] [--instruments sofar datawell omc]
-                             [--products bulk spectral] [--from ISO] [--dry-run] [--no-email]
+                             [--products bulk spectral] [--from ISO] [--workers N]
+                             [--dry-run] [--no-email]
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -370,6 +376,7 @@ def main(run: logs.RunLog, args) -> None:
 
     report = R.load(out_storage)
     new_rows: list[dict] = []
+    rows_lock = threading.Lock()  # sites run in threads; the report is saved once below
 
     def process(site: Site, ctx) -> None:
         try:
@@ -421,7 +428,9 @@ def main(run: logs.RunLog, args) -> None:
 
             parts.append(f"{product}: " + (", ".join(built) if built else "no data"))
 
-        new_rows.extend(rows)
+        with rows_lock:
+            new_rows.extend(rows)
+
         s3_bad = any(r.get("s3_ok") in (False, "False") for r in rows)
         local_bad = any(r.get("local_ok") in (False, "False") for r in rows)
         status = (
@@ -441,7 +450,9 @@ def main(run: logs.RunLog, args) -> None:
             site.name, status, " | ".join(parts) + f" | files written {written}"
         )
 
-    for_each_site(run, sites, process)
+    # sites are independent (own raw / qc / product files; report rows collected under a
+    # lock and saved once below): several at a time (--workers)
+    for_each_site(run, sites, process, workers=args.workers, parallel=True)
 
     if new_rows:
         result = R.save(out_storage, R.upsert(report, new_rows))
