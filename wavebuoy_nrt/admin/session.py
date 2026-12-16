@@ -1,5 +1,5 @@
-"""An editing session: buoys_metadata.csv + every buoys_<region>.csv, the pending changes,
-checks, and the save.
+"""An editing session: buoys_metadata.csv + every buoys_<region>.csv (+ qc_config.csv;
+regional_metadata.csv read only), the pending changes, checks, and the save.
 
 Rules:
   * a cell set back to its loaded value is no longer a change (and keeps its exact text);
@@ -7,7 +7,11 @@ Rules:
     DeployLat / DeployLon (4 decimals); drifters keep the publisher's live position;
   * save: refused while a chain is running; every changed file is checked for changes since
     it was loaded before anything is written; each file is backed up, then written; every
-    changed cell goes to admin_history/changelog.csv.
+    changed cell goes to admin_history/changelog.csv;
+  * operating institution: ``operating_institution_id`` must be a row of
+    regional_metadata.csv, a co-invest site cannot use the IMOS row, and a site with
+    process_aodn = 1 needs a complete row to take its AODN attributes from (the IMOS row
+    when national); checked when one of those cells changes, and on added rows.
 """
 
 from __future__ import annotations
@@ -21,6 +25,15 @@ from pathlib import Path
 from wavebuoy_nrt.auswaves.buoys_csv import read_states
 from wavebuoy_nrt.core import paths, regions
 from wavebuoy_nrt.core.chains import AUSWAVES_CHAIN, running_chains
+from wavebuoy_nrt.core.metadata import (
+    FUNDING_COINVEST,
+    FUNDING_COLUMN,
+    FUNDING_NATIONAL,
+    FUNDING_VALUES,
+    NATIONAL_OI_ID,
+    OI_ID_COLUMN,
+    REGIONAL_REQUIRED,
+)
 from wavebuoy_nrt.core.storage import AusWavesStorage
 from wavebuoy_nrt.admin import qcconfig
 from wavebuoy_nrt.admin.csvtable import CsvTable
@@ -30,6 +43,7 @@ from wavebuoy_nrt.admin.fields import (
     check,
     flag,
     format_number,
+    is_empty,
     number,
     same,
 )
@@ -44,6 +58,8 @@ logger = logging.getLogger(__name__)
 
 METADATA = "metadata"
 QC = "qc"
+REGIONAL = "regional"  # regional_metadata.csv (read only)
+OI_CHECKED = (OI_ID_COLUMN, FUNDING_COLUMN, "process_aodn")  # see oi_problem
 ROW = "(row)"  # Change.column of an added / removed row
 NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 SITE_TYPES = ("sofar", "omc", "datawell", "ecm")
@@ -53,8 +69,8 @@ SITE_TYPES = ("sofar", "omc", "datawell", "ecm")
 class Document:
     """One file: what was loaded, and the edited copy."""
 
-    file: str  # "metadata" or a region folder (wawaves, ...)
-    kind: str  # "metadata" | "website"
+    file: str  # "metadata", "qc", "regional" or a region folder (wawaves, ...)
+    kind: str  # "metadata" | "website" | "qc" | "regional"
     key_column: str
     store: LocalFileStore | AusWavesFileStore
     loaded: bytes = b""
@@ -131,6 +147,7 @@ class EditSession:
         storage: AusWavesStorage,
         local_root: Path,
         qc_store: LocalFileStore | AusWavesFileStore | None = None,
+        regional_store: LocalFileStore | AusWavesFileStore | None = None,
     ):
         self.storage = storage
         self.local_root = local_root
@@ -140,6 +157,11 @@ class EditSession:
 
         if qc_store is not None:
             self.docs[QC] = Document(QC, "qc", qcconfig.KEY, qc_store)
+
+        if regional_store is not None:
+            self.docs[REGIONAL] = Document(
+                REGIONAL, "regional", OI_ID_COLUMN, regional_store
+            )
 
         for r in regions.REGIONS.values():
             store = AusWavesFileStore(
@@ -378,11 +400,139 @@ class EditSession:
                             shown_new,
                             auto=(doc.file, name, column) in self._auto,
                             error=(check(fld, new) if fld else None)
-                            or self._qc_id_error(doc, column, new),
+                            or self._qc_id_error(doc, column, new)
+                            or (
+                                self.oi_problem(name)
+                                if doc.kind == "metadata" and column in OI_CHECKED
+                                else None
+                            ),
                         )
                     )
 
         return out
+
+    # ------------------------------------------------ operating institutions
+    @property
+    def regional(self) -> Document | None:
+        doc = self.docs.get(REGIONAL)
+        return doc if doc is not None and doc.ok else None
+
+    def has_oi_columns(self) -> bool:
+        meta = self.metadata.table
+        return bool(
+            meta and meta.has_column(OI_ID_COLUMN) and meta.has_column(FUNDING_COLUMN)
+        )
+
+    def oi_ids(self) -> list[int]:
+        if not self.regional:
+            return []
+
+        ids = {int(n) for k in self.regional.table.keys() if (n := number(k)) is not None}
+
+        return sorted(ids)
+
+    def oi_row(self, oi_id: int) -> dict[str, str] | None:
+        table = self.regional.table if self.regional else None
+        key = str(oi_id)
+
+        return table.row(key) if table is not None and table.has(key) else None
+
+    def oi_label(self, oi_id: int) -> str:
+        """'17 - City of Albany (WA)'."""
+        row = self.oi_row(oi_id)
+
+        if row is None:
+            return f"{oi_id} (not in regional_metadata)"
+
+        return f"{oi_id} - {row.get('operating_institution', '')} ({row.get('region', '')})"
+
+    def oi_choices(self) -> dict[str, str]:
+        """Cell -> label, for the operating institution selects."""
+        return {str(i): self.oi_label(i) for i in self.oi_ids()}
+
+    def oi_of(self, name: str) -> int | None:
+        """The site's operating_institution_id (None: not set / no column / not a number)."""
+        meta = self.metadata.table
+
+        if not (meta and meta.has(name) and meta.has_column(OI_ID_COLUMN)):
+            return None
+
+        value = number(meta.get(name, OI_ID_COLUMN))
+
+        return int(value) if value is not None and value.is_integer() else None
+
+    def funding_of(self, name: str) -> str:
+        meta = self.metadata.table
+
+        if not (meta and meta.has(name) and meta.has_column(FUNDING_COLUMN)):
+            return ""
+
+        return meta.get(name, FUNDING_COLUMN).strip().lower()
+
+    def aodn_source(self, name: str) -> int | None:
+        """regional_metadata row the site's AODN attributes come from (the IMOS row when
+        national), or None when the link is not complete."""
+        oi_id, funding = self.oi_of(name), self.funding_of(name)
+
+        if oi_id is None or funding not in FUNDING_VALUES:
+            return None
+
+        return NATIONAL_OI_ID if funding == FUNDING_NATIONAL else oi_id
+
+    def oi_problem(self, name: str, aodn: bool | None = None) -> str | None:
+        """What is wrong with the site's operating institution link, or None.
+
+        Always: the id is a row of regional_metadata.csv, and a co-invest site does not
+        use the IMOS row. With ``aodn`` (default: process_aodn = 1): both cells set and
+        the attribute row (IMOS row when national) complete -- as aodn/metadata.py
+        regional_row needs it."""
+        meta = self.metadata.table
+
+        if not self.has_oi_columns() or not meta.has(name):
+            return None
+
+        cell = meta.get(name, OI_ID_COLUMN)
+        oi_id = self.oi_of(name)
+        funding = self.funding_of(name)
+
+        if not is_empty(cell) and oi_id is None:
+            return f"{OI_ID_COLUMN}: not a whole number"
+
+        if self.regional and oi_id is not None and self.oi_row(oi_id) is None:
+            return f"{OI_ID_COLUMN} {oi_id} is not in {self.regional.store.label}"
+
+        if funding == FUNDING_COINVEST and oi_id == NATIONAL_OI_ID:
+            return (
+                f"co-invest site with {OI_ID_COLUMN} {NATIONAL_OI_ID} (IMOS): pick the "
+                "operating institution's own row"
+            )
+
+        if aodn is None:
+            aodn = flag(meta.get(name, "process_aodn"))
+
+        if not aodn:
+            return None
+
+        if oi_id is None:
+            return f"Build AODN netCDF needs the operating institution ({OI_ID_COLUMN})"
+
+        if funding not in FUNDING_VALUES:
+            return f"Build AODN netCDF needs the funding ({' or '.join(FUNDING_VALUES)})"
+
+        if not self.regional:
+            return None  # not loaded: cannot check the row
+
+        source = self.aodn_source(name)
+        row = self.oi_row(source) or {}
+        missing = [c for c in REGIONAL_REQUIRED if is_empty(row.get(c))]
+
+        if missing:
+            return (
+                f"Build AODN netCDF: regional_metadata row {self.oi_label(source)} "
+                f"lacks {', '.join(missing)}"
+            )
+
+        return None
 
     # -------------------------------------------------------------- QC config
     @property
@@ -521,6 +671,18 @@ class EditSession:
             if doc.table.get(name, "type") not in SITE_TYPES:
                 errors.append(f"type: one of {', '.join(SITE_TYPES)}")
 
+            if self.has_oi_columns():
+                if is_empty(doc.table.get(name, OI_ID_COLUMN)):
+                    errors.append(f"{OI_ID_COLUMN}: required")
+
+                if is_empty(doc.table.get(name, FUNDING_COLUMN)):
+                    errors.append(f"{FUNDING_COLUMN}: required")
+
+                problem = self.oi_problem(name)
+
+                if problem:
+                    errors.append(problem)
+
         return errors
 
     def add_metadata_row(self, name: str, values: dict[str, str]) -> None:
@@ -606,6 +768,19 @@ class EditSession:
                 out.append(
                     f"{name}: process_aodn = 1 has no effect without enable_pipeline"
                 )
+
+            oi_id = self.oi_of(name)
+            row = self.oi_row(oi_id) if oi_id is not None else None
+
+            if row is not None and oi_id != NATIONAL_OI_ID:
+                oi_region = row.get("region", "").strip().lower()
+                site_region = meta.get(name, "region").strip().lower()
+
+                if oi_region and site_region and oi_region != site_region:
+                    out.append(
+                        f"{name}: region {site_region.upper()} but operating institution "
+                        f"{self.oi_label(oi_id)}"
+                    )
 
         return out
 

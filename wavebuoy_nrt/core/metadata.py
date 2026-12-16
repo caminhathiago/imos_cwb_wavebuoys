@@ -5,7 +5,8 @@ Trimmed schema (buoys_metadata_dev.csv), one row per site:
     name, region, enable_pipeline, process_aodn, send_aodn, serial, type, datawell_name,
     version, sofar_token, DeployLoc, DeployLat, DeployLon, DeployDepth, time_cutoff,
     search_rad, send_alert_emails, alert_emails, wmo_id, wigos_id, qc_config_id,
-    alert_geofence, alert_time_gap, alert_battery, alert_humidity
+    alert_geofence, alert_time_gap, alert_battery, alert_humidity,
+    operating_institution_id, funding
 
 * ``region`` (wa, vic, ...) -> folder / website file / timezone via core/regions.py;
 * ``enable_pipeline`` = 1 puts the site in the AusWaves chain (sites stay in the file while
@@ -15,7 +16,11 @@ Trimmed schema (buoys_metadata_dev.csv), one row per site:
   alert (still checked and logged); 1 / blank / no column = on. ``send_alert_emails``
   stays the master switch of the site;
 * .env AUSWAVES_ALERT_HUMIDITY / AUSWAVES_ALERT_BATTERY = 0 switch that alert off for
-  every site (still checked and logged); missing / blank / 1 = the site's columns decide.
+  every site (still checked and logged); missing / blank / 1 = the site's columns decide;
+* ``operating_institution_id``: row of regional_metadata.csv (one per operating
+  institution + region combination) the site operates under; ``funding``: ``national``
+  (AODN attributes / file prefix from the IMOS row, NATIONAL_OI_ID) or ``co-invest``
+  (from the site's own row). See aodn/metadata.py.
 
 The old full schema (web_path, website_filename, datawell_datapath, no enable_pipeline) is
 still read, so the live file keeps working until it is replaced.
@@ -56,6 +61,24 @@ def global_alert_on(kind: str) -> bool:
 
 
 METADATA_FILE_NAME = "buoys_metadata.csv"
+
+# link to regional_metadata.csv (buoys_metadata column = regional_metadata key column)
+OI_ID_COLUMN = "operating_institution_id"
+FUNDING_COLUMN = "funding"
+FUNDING_NATIONAL = "national"
+FUNDING_COINVEST = "co-invest"
+FUNDING_VALUES = (FUNDING_NATIONAL, FUNDING_COINVEST)
+NATIONAL_OI_ID = 1  # the IMOS row: attributes of every national site
+# regional_metadata.csv columns an AODN file needs (in the row the attributes come from)
+REGIONAL_REQUIRED = (
+    "operating_institution_nc_preffix",
+    "operating_institution_long_name",
+    "principal_investigator",
+    "principal_investigator_email",
+    "project",
+    "citation",
+    "acknowledgement",
+)
 
 
 def default_metadata_file() -> Path:
@@ -203,6 +226,8 @@ class Site:
     deploy_loc: str | None = None
     wmo_id: str | None = None
     wigos_id: str | None = None
+    operating_institution_id: int | None = None  # regional_metadata.csv row
+    funding: str | None = None  # national | co-invest (FUNDING_VALUES)
     # per-alert email switches (alert_<kind> columns; blank -> on)
     alert_toggles: dict[str, bool] = field(default_factory=dict)
 
@@ -307,6 +332,17 @@ def _flag(value, default: bool = False) -> bool:
         return value.lower() in ("true", "yes", "y")
 
 
+def _opt_int_lenient(value) -> int | None:
+    """Like _opt_int, but text that is not a whole number gives None (the AODN step
+    reports the site; the other pipelines do not use the column)."""
+    try:
+        value = _opt_int(value)
+    except ValueError:
+        return None
+
+    return value
+
+
 def _id(value) -> str | None:
     """wmo_id / wigos_id: keep as text, without a spurious '.0'."""
     value = _opt_str(value)
@@ -353,6 +389,8 @@ def _site(row: dict) -> Site:
         deploy_loc=_opt_str(row.get("DeployLoc")),
         wmo_id=_id(row.get("wmo_id")),
         wigos_id=_opt_str(row.get("wigos_id")),
+        operating_institution_id=_opt_int_lenient(row.get(OI_ID_COLUMN)),
+        funding=(_opt_str(row.get(FUNDING_COLUMN)) or "").lower() or None,
         alert_toggles={
             kind: _flag(row.get(f"alert_{kind}"), default=True) for kind in ALERT_KINDS
         },

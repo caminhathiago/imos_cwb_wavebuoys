@@ -8,9 +8,13 @@ metadata_<site>_deploy<YYYYmmdd>.xlsx (AODN_metadata/ accepted). The sheet that 
 month is the one with the latest deploy date <= the month's end; its deploy date is also the
 earliest data the AODN products contain (backfill start for a new site).
 
-Operating institution ("Operating institution" row, e.g. "UWA (IMOS)") -> regional_metadata.csv
-(S3 master AUSWAVES_REGIONAL_METADATA_S3, else METADATA_PATH) -> file-name prefix, PI,
-citation, ...
+Operating institution: buoys_metadata.csv ``operating_institution_id`` -> the row of
+regional_metadata.csv (S3 master AUSWAVES_REGIONAL_METADATA_S3, else METADATA_PATH; key
+column ``operating_institution_id``, one row per operating institution + region). The
+attributes (file-name prefix, institution, PI, citation, ...) come from:
+  * ``funding`` = national   -> the IMOS row (NATIONAL_OI_ID);
+  * ``funding`` = co-invest  -> the site's own row.
+(The "Operating institution" row of the deployment sheets is no longer read.)
 """
 
 from __future__ import annotations
@@ -29,7 +33,15 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
-from wavebuoy_nrt.core.metadata import Site
+from wavebuoy_nrt.core.metadata import (
+    FUNDING_COINVEST,
+    FUNDING_NATIONAL,
+    FUNDING_VALUES,
+    NATIONAL_OI_ID,
+    OI_ID_COLUMN,
+    REGIONAL_REQUIRED,
+    Site,
+)
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -97,17 +109,6 @@ class Deployment:
     def get(self, key: str, default=None):
         v = self.values.get(key, default)
         return default if (isinstance(v, float) and np.isnan(v)) else v
-
-    @property
-    def operating_institution(self) -> str:
-        v = self.get("Operating institution")
-
-        if not v:
-            raise MetadataMissing(
-                f"'Operating institution' missing in {Path(self.path).name}"
-            )
-
-        return "IMOS" if "IMOS" in str(v) else str(v).strip()
 
 
 def _deploy_date(path: str) -> date:
@@ -204,32 +205,74 @@ def regional_metadata_file() -> Path:
 
 @lru_cache(maxsize=1)
 def regional_metadata() -> pd.DataFrame:
-    return pd.read_csv(regional_metadata_file(), encoding="utf-8-sig")
+    """regional_metadata.csv indexed by operating_institution_id."""
+    reg = pd.read_csv(regional_metadata_file(), encoding="utf-8-sig")
 
-
-def regional_row(dep: Deployment) -> pd.Series:
-    reg = regional_metadata()
-    rows = reg[reg["operating_institution"] == dep.operating_institution]
-
-    if rows.empty:
+    if OI_ID_COLUMN not in reg:
         raise MetadataMissing(
-            f"operating institution {dep.operating_institution!r} not in regional_metadata.csv"
+            f"regional_metadata.csv has no {OI_ID_COLUMN!r} column (renamed from region_id)"
         )
 
-    return rows.iloc[0]
+    return reg.set_index(reg[OI_ID_COLUMN].astype(int), drop=False)
 
 
-def file_prefix(dep: Deployment) -> str:
-    return (
-        "IMOS_COASTAL-WAVE-BUOYS"
-        if dep.operating_institution == "IMOS"
-        else str(regional_row(dep)["operating_institution_nc_preffix"])
-    )
+def regional_row(site: Site) -> pd.Series:
+    """The regional_metadata.csv row the site's AODN attributes come from: the IMOS row
+    (NATIONAL_OI_ID) for a national site, else the site's own operating institution row.
+    Raises MetadataMissing (site not published yet) when the link or that row is
+    incomplete."""
+    oi_id, funding = site.operating_institution_id, site.funding
+
+    if oi_id is None:
+        raise MetadataMissing(f"{OI_ID_COLUMN} not set in buoys_metadata")
+
+    if funding not in FUNDING_VALUES:
+        raise MetadataMissing(
+            f"funding must be {' or '.join(FUNDING_VALUES)} in buoys_metadata "
+            f"(is {funding!r})"
+        )
+
+    reg = regional_metadata()
+
+    if oi_id not in reg.index:
+        raise MetadataMissing(f"{OI_ID_COLUMN} {oi_id} not in regional_metadata.csv")
+
+    if funding == FUNDING_COINVEST and oi_id == NATIONAL_OI_ID:
+        raise MetadataMissing(
+            f"co-invest site with {OI_ID_COLUMN} {NATIONAL_OI_ID} (IMOS): set the "
+            "operating institution's own row"
+        )
+
+    use = NATIONAL_OI_ID if funding == FUNDING_NATIONAL else oi_id
+
+    if use not in reg.index:
+        raise MetadataMissing(f"{OI_ID_COLUMN} {use} not in regional_metadata.csv")
+
+    row = reg.loc[use]
+    missing = [c for c in REGIONAL_REQUIRED if c not in row or _blank(row[c])]
+
+    if missing:
+        raise MetadataMissing(
+            f"regional_metadata.csv row {use} ({row.get('operating_institution')}) "
+            f"lacks {', '.join(missing)}"
+        )
+
+    return row
 
 
-def file_name(product: str, site: Site, dep: Deployment, month: pd.Period) -> str:
+def _blank(value) -> bool:
+    return value is None or (isinstance(value, float) and np.isnan(value)) or not str(
+        value
+    ).strip()
+
+
+def file_prefix(site: Site) -> str:
+    return str(regional_row(site)["operating_institution_nc_preffix"]).strip()
+
+
+def file_name(product: str, site: Site, month: pd.Period) -> str:
     return NC_FILE_NAME[product].format(
-        operating_institution=file_prefix(dep),
+        operating_institution=file_prefix(site),
         month=month.to_timestamp(),
         site_id=site_id(site.name),
     )
@@ -272,7 +315,7 @@ def global_attributes(
 ) -> dict:
     """Attributes that do not depend on the data (data-derived ones: see dataset.data_attributes)."""
     drifter = site.is_drifter
-    reg = regional_row(dep)
+    reg = regional_row(site)
     sid = site_id(site.name)
     institution = reg["operating_institution_long_name"]
     instrument = dep.get("Instrument")

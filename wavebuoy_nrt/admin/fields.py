@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from wavebuoy_nrt.core.metadata import FUNDING_COLUMN, FUNDING_VALUES, OI_ID_COLUMN
+
 FORBIDDEN = re.compile(r'[,"\r\n]')
 EMAIL = re.compile(r"^[^@\s;]+@[^@\s;]+\.[^@\s;]+$")
 EMPTY = ("", "nan", "na", "none")
@@ -153,6 +155,22 @@ METADATA_FIELDS: list[Field] = [
         "qc_config_id: config_id in qc_config.csv",
         0,
     ),
+    Field(
+        FUNDING_COLUMN,
+        "Funding",
+        "choice",
+        "funding: national = AODN attributes and file prefix from the IMOS row; "
+        "co-invest = from the operating institution's own row",
+        choices=tuple((v, v) for v in FUNDING_VALUES),
+    ),
+    Field(
+        OI_ID_COLUMN,
+        "Operating institution",
+        "int",
+        "operating_institution_id: row of regional_metadata.csv (operating "
+        "institution + region) the site operates under",
+        1,
+    ),
     Field("DeployLoc", "Deployment location", "text", "DeployLoc"),
     Field("serial", "Serial", "text", "serial (e.g. SPOT-1234)", required=True),
     Field("version", "Version", "text", "version (e.g. V3, smart_mooring)"),
@@ -268,6 +286,7 @@ FIELDS = {
     "metadata": {f.column: f for f in METADATA_FIELDS},
     "website": {f.column: f for f in WEBSITE_FIELDS},
     "qc": {},  # filled by admin/qcconfig.py
+    "regional": {},  # regional_metadata.csv: read only (operating institutions)
 }
 
 

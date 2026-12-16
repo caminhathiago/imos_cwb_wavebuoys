@@ -243,7 +243,7 @@ def build_month(
         ),
         site.type,
     )
-    name = M.file_name(product, site, dep, month)
+    name = M.file_name(product, site, month)
     fp = D.fingerprint(ds)
     old = report[report["file"] == name]
     relpath = nc_relpath(site, month, name)
@@ -381,10 +381,10 @@ def main(run: logs.RunLog, args) -> None:
     def process(site: Site, ctx) -> None:
         try:
             deps = M.deployments(site)
-            M.regional_row(deps[-1])
+            M.regional_row(site)
         except M.MetadataMissing as e:
             run.set_site_status(
-                site.name, logs.NO_NEW_DATA, f"waiting for deployment metadata: {e}"
+                site.name, logs.NO_NEW_DATA, f"waiting for AODN metadata: {e}"
             )
             return
 
