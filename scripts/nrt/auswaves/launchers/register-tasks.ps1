@@ -6,7 +6,12 @@
       powershell -ExecutionPolicy Bypass -File register-tasks.ps1
 
   Tasks (Task Scheduler Library > auswaves, i.e. folder \auswaves\):
-    "AusWaves chain"     hourly at hh:10 -> auswaves-pipelines.bat chain
+    "AusWaves chain"     hourly at hh:13 -> auswaves-pipelines.bat chain
+                         (text_archive written ~hh:30, before the website reads it at hh:33)
+    "AusWaves fast chain" hourly at hh:43 (-FastMinute) -> auswaves-pipelines.bat fast
+                         (the chain without alerts / mem-plots: fresher text_archive files);
+                         stopped after 25 min; never runs together with the full chain
+                         (chain lock in auswaves-pipelines.bat: the later one is skipped)
                          no new instance while one is running; stopped after 2 h
     "AODN chain"         hourly at hh:45 -> auswaves-pipelines.bat aodn (netCDF products)
                          no new instance while one is running; stopped after 40 min
@@ -21,6 +26,9 @@
                  PC left logged in with the screen locked)
   -NoAodn        AusWaves only: the "AODN chain" task is not registered (an existing one is
                  left as it is) and the watchdog does not check the AODN heartbeats
+  -NoFast        the "AusWaves fast chain" task is not registered (an existing one is left
+                 as it is: disable or delete it in Task Scheduler)
+  -FastMinute N  minute of the hour of the fast chain (default 43)
   The tasks wake the computer if it sleeps (when wake timers are allowed).
 
   Repository and python: the tasks run the repository this script is in (or -RepoDir).
@@ -40,7 +48,9 @@ param(
     [string] $TaskFolder = '\auswaves\',
     [string] $User = "$env:USERDOMAIN\$env:USERNAME",
     [switch] $LoggedOnOnly,
-    [switch] $NoAodn
+    [switch] $NoAodn,
+    [switch] $NoFast,
+    [ValidateRange(0, 59)] [int] $FastMinute = 43
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'auswaves-common.ps1')
@@ -82,9 +92,16 @@ $today = (Get-Date).Date
 
 # ---------------------------------------------------------------- chain
 $chainAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$bat`" chain`"" -WorkingDirectory $RepoDir
-$chainTrigger = New-RepeatingTrigger -At $today.AddMinutes(10) -Every (New-TimeSpan -Hours 1)
+$chainTrigger = New-RepeatingTrigger -At $today.AddMinutes(13) -Every (New-TimeSpan -Hours 1)
 $chainSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -DontStopOnIdleEnd `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
+
+# ---------------------------------------------------------------- fast chain
+$fastAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$bat`" fast`"" -WorkingDirectory $RepoDir
+$fastTrigger = New-RepeatingTrigger -At $today.AddMinutes($FastMinute) -Every (New-TimeSpan -Hours 1)
+$fastSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 25) -StartWhenAvailable -DontStopOnIdleEnd `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -WakeToRun
 
 # ---------------------------------------------------------------- AODN chain
@@ -106,7 +123,12 @@ $wdSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
 Write-Output ("Account: $User" + $(if ($LoggedOnOnly) { '  (only while logged on, no password stored)' } else { '' }))
 Write-Output "Repo:     $RepoDir"
 Write-Output "Python:   $launcherPython"
-Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:10, 2 h limit, no overlap)"
+Write-Output "Chain:    cmd.exe /c `"$bat`" chain   (hourly at hh:13, 2 h limit, no overlap)"
+if ($NoFast) {
+    Write-Output 'Fast:     not registered (-NoFast)'
+} else {
+    Write-Output ("Fast:     cmd.exe /c `"$bat`" fast   (hourly at hh:{0:D2}, 25 min limit, no overlap with the chain)" -f $FastMinute)
+}
 if ($NoAodn) {
     Write-Output 'AODN:     not registered (-NoAodn)'
 } else {
@@ -114,15 +136,20 @@ if ($NoAodn) {
 }
 Write-Output ("Watchdog: $watchdog   (every 30 min at hh:25/hh:55, 5 min limit)" + $(if ($NoAodn) { ' -NoAodn' } else { '' }))
 
-$nTasks = if ($NoAodn) { 2 } else { 3 }
+$nTasks = 2 + $(if ($NoAodn) { 0 } else { 1 }) + $(if ($NoFast) { 0 } else { 1 })
 if ($PSCmdlet.ShouldProcess("$TaskFolder ($nTasks tasks)", 'Register scheduled tasks')) {
     $aodnDesc = 'AODN hourly chain: netCDF products (bulk + spectra) from raw_data + qc; FTP push'
     $chainDesc = 'AusWaves hourly chain: sofar, datawell, omc raw; qc; sofar, datawell, omc proc; buoys csv publish; alerts; MEM plots'
     $wdDesc = 'AusWaves watchdog: emails the ops list if the chain heartbeats go stale'
+    $fastDesc = 'AusWaves fast chain: raw, qc, proc, buoys csv publish (no alerts / MEM plots); skipped while the full chain runs'
     if ($LoggedOnOnly) {
         $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
             -Trigger $chainTrigger -Settings $chainSettings -Principal $principal -Description $chainDesc -Force | Out-Null
+        if (-not $NoFast) {
+            Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves fast chain' -Action $fastAction `
+                -Trigger $fastTrigger -Settings $fastSettings -Principal $principal -Description $fastDesc -Force | Out-Null
+        }
         if (-not $NoAodn) {
             Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AODN chain' -Action $aodnAction `
                 -Trigger $aodnTrigger -Settings $aodnSettings -Principal $principal -Description $aodnDesc -Force | Out-Null
@@ -135,6 +162,11 @@ if ($PSCmdlet.ShouldProcess("$TaskFolder ($nTasks tasks)", 'Register scheduled t
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves chain' -Action $chainAction `
             -Trigger $chainTrigger -Settings $chainSettings -User $cred.UserName -Password $password -RunLevel Limited `
             -Description $chainDesc -Force | Out-Null
+        if (-not $NoFast) {
+            Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AusWaves fast chain' -Action $fastAction `
+                -Trigger $fastTrigger -Settings $fastSettings -User $cred.UserName -Password $password -RunLevel Limited `
+                -Description $fastDesc -Force | Out-Null
+        }
         if (-not $NoAodn) {
             Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'AODN chain' -Action $aodnAction `
                 -Trigger $aodnTrigger -Settings $aodnSettings -User $cred.UserName -Password $password -RunLevel Limited `

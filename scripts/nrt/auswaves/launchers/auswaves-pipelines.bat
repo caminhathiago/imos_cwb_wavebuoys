@@ -2,10 +2,15 @@
 REM ===========================================================================
 REM AusWaves pipelines launcher (Task Scheduler entry point)
 REM
-REM   auswaves-pipelines.bat chain           hourly chain, in order:
+REM   auswaves-pipelines.bat chain           full chain (also: full), in order:
 REM       sofar-raw, datawell-raw, omc-raw, qc, sofar-proc, datawell-proc, omc-proc,
 REM       buoys-csv-publish, alerts, mem-plots
 REM       (every step runs even if an earlier one failed; exit code = worst step)
+REM   auswaves-pipelines.bat fast            fast chain = the full chain without alerts and
+REM                                          mem-plots (own task, between the full runs)
+REM       chain / fast take the lock <root>\state\chain.lock, so they never run at the same
+REM       time: a run that finds it held is skipped (logged; exit 0); a lock older than
+REM       LOCK_MAX_HOURS (a killed run) is taken over. Single scripts / aodn: no lock.
 REM   auswaves-pipelines.bat aodn            AODN chain (own scheduled task): aodn-netcdf, aodn-ftp-push
 REM   auswaves-pipelines.bat <name>          one script, e.g. sofar-raw, auswaves-sofar-raw or
 REM                                          aodn-netcdf (scripts\nrt\aodn)
@@ -49,14 +54,16 @@ set "PYTHON_EXEC=%AUSWAVES_PYTHON%"
 set "SCRIPT_DIR=%REPO_DIR%\scripts\nrt\auswaves"
 
 set "CHAIN=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish alerts mem-plots"
+set "CHAIN_FAST=sofar-raw datawell-raw omc-raw qc sofar-proc datawell-proc omc-proc buoys-csv-publish"
 set "CHAIN_AODN=aodn-netcdf aodn-ftp-push"
+set "LOCK_MAX_HOURS=2"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "CHECK_FLAGS="
 if "%AUSWAVES_LAUNCHER_NO_EMAIL%"=="1" set "CHECK_FLAGS=-NoEmail"
 
 if "%~1"=="" (
-    echo [ERROR] usage: auswaves-pipelines.bat ^<chain ^| script name^>
+    echo [ERROR] usage: auswaves-pipelines.bat ^<chain ^| full ^| fast ^| aodn ^| script name^>
     echo         scripts: %CHAIN%
     exit /b 2
 )
@@ -86,19 +93,67 @@ if not exist "%PYTHON_EXEC%" (
 pushd "%REPO_DIR%" || (echo [ERROR] repository folder not found: %REPO_DIR% & exit /b 3)
 
 set "WORST=0"
-if /i "%~1"=="chain" (
-    echo [%DATE% %TIME%] CHAIN START env=%AUSWAVES_ENV% >> "%HISTORY%"
-    for %%S in (%CHAIN%) do call :run %%S
-    call :log_chain_end CHAIN
-) else if /i "%~1"=="aodn" (
+set "MODE=%~1"
+if /i "%MODE%"=="full" set "MODE=chain"
+if /i "%MODE%"=="chain" (
+    set "LABEL=CHAIN"
+    set "STEPS=%CHAIN%"
+    goto :locked_chain
+)
+if /i "%MODE%"=="fast" (
+    set "LABEL=FAST CHAIN"
+    set "STEPS=%CHAIN_FAST%"
+    goto :locked_chain
+)
+if /i "%MODE%"=="aodn" (
     echo [%DATE% %TIME%] AODN CHAIN START env=%AUSWAVES_ENV% >> "%HISTORY%"
     for %%S in (%CHAIN_AODN%) do call :run %%S
     call :log_chain_end "AODN CHAIN"
-) else (
-    call :run %~1
+    goto :done
 )
+call :run %~1
+goto :done
+
+REM ---------------------------------------------------------------- chain / fast (locked)
+:locked_chain
+call :acquire_lock "%LABEL%"
+if errorlevel 1 goto :skipped
+echo [%DATE% %TIME%] %LABEL% START env=%AUSWAVES_ENV% >> "%HISTORY%"
+for %%S in (%STEPS%) do call :run %%S
+call :log_chain_end "%LABEL%"
+call :release_lock
+goto :done
+
+:skipped
+echo [%DATE% %TIME%] %LABEL% SKIPPED: another chain holds the lock (%HOLDER%) >> "%HISTORY%"
+echo [SKIPPED] %LABEL%: another chain holds the lock (%HOLDER%)
+
+:done
 popd
 exit /b %WORST%
+
+
+REM ---------------------------------------------------------------- chain lock
+REM a folder: mkdir is atomic, so only one chain can create it
+:acquire_lock
+set "LOCK_DIR=%LOCAL_ROOT%\state\chain.lock"
+set "HOLDER=unknown"
+if not exist "%LOCAL_ROOT%\state" mkdir "%LOCAL_ROOT%\state"
+mkdir "%LOCK_DIR%" 2>nul && goto :lock_taken
+if exist "%LOCK_DIR%\owner.txt" set /p HOLDER=<"%LOCK_DIR%\owner.txt"
+REM held: taken over only when older than LOCK_MAX_HOURS (the holder was killed)
+powershell -NoProfile -Command "if (((Get-Date) - (Get-Item -LiteralPath '%LOCK_DIR%').CreationTime).TotalHours -ge %LOCK_MAX_HOURS%) { exit 0 } else { exit 1 }"
+if errorlevel 1 exit /b 1
+echo [%DATE% %TIME%] WARNING chain lock older than %LOCK_MAX_HOURS% h taken over (%HOLDER%) >> "%HISTORY%"
+rd /s /q "%LOCK_DIR%" 2>nul
+mkdir "%LOCK_DIR%" 2>nul || exit /b 1
+:lock_taken
+> "%LOCK_DIR%\owner.txt" echo %~1 started %DATE% %TIME%
+exit /b 0
+
+:release_lock
+rd /s /q "%LOCK_DIR%" 2>nul
+exit /b 0
 
 
 REM ---------------------------------------------------------------- one script

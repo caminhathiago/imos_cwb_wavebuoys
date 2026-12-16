@@ -20,6 +20,7 @@ import socket
 import sys
 import traceback
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -143,6 +144,7 @@ def write_heartbeat(
     exit_code: int,
     local_root: Path | None = None,
     site_status: dict[str, tuple[str, str]] | None = None,
+    resources: dict | None = None,
 ) -> Path:
     """Last-run record: read by the watchdog (staleness) and by auswaves-alerts
     (did the script that feeds a site succeed this hour?)."""
@@ -157,6 +159,8 @@ def write_heartbeat(
         # set by auswaves-pipelines.bat; the launcher checks it to detect runs that never
         # got this far (Python missing, import error, crash before run_script)
         "run_id": os.getenv("AUSWAVES_RUN_ID"),
+        # RAM / CPU of the run (core/resources.py; empty if not measured)
+        "resources": resources or {},
     }
     atomic_write_bytes(path, json.dumps(payload, indent=2).encode("utf-8"))
 
@@ -188,15 +192,77 @@ class SiteContext:
         return self.run.site(self.site).stage(stage)
 
 
+WORKERS_ENV = "AUSWAVES_WORKERS"  # default for every script that supports it
+MAX_WORKERS = 6
+
+
+def _env_workers_name(script: str) -> str:
+    """AUSWAVES_WORKERS_<SCRIPT>, e.g. auswaves-sofar-raw -> AUSWAVES_WORKERS_SOFAR_RAW."""
+    name = script.removeprefix("auswaves-").upper().replace("-", "_")
+
+    return f"{WORKERS_ENV}_{name}"
+
+
+def site_workers(run: RunLog, requested: int | None, parallel: bool) -> int:
+    """Number of sites processed at the same time.
+
+    ``parallel`` (the script supports it) False -> 1. Otherwise ``requested`` (--workers),
+    else AUSWAVES_WORKERS_<SCRIPT>, else AUSWAVES_WORKERS, else 1; clamped to
+    1..MAX_WORKERS. An invalid value is logged and taken as 1.
+    """
+    log = run.run_logger("workers")
+
+    if not parallel:
+        if requested and requested > 1:
+            log.info(
+                f"--workers {requested} ignored: this script runs sites one at a time"
+            )
+
+        return 1
+
+    value, source = requested, "--workers"
+
+    if value is None:
+        for name in (_env_workers_name(run.script), WORKERS_ENV):
+            raw = (os.getenv(name) or "").strip()
+
+            if raw:
+                source = name
+
+                try:
+                    value = int(raw)
+                except ValueError:
+                    log.warning(
+                        f"{name}={raw!r} is not a number; sites run one at a time",
+                        extra={"error_type": "BadSetting"},
+                    )
+                    value = 1
+
+                break
+
+    return max(1, min(MAX_WORKERS, value or 1))
+
+
 def for_each_site(
-    run: RunLog, sites: list, process: Callable[[object, SiteContext], None]
+    run: RunLog,
+    sites: list,
+    process: Callable[[object, SiteContext], None],
+    workers: int | None = None,
+    parallel: bool = False,
 ) -> None:
     """Run ``process(site, ctx)`` per site; an exception marks that site ERROR and moves on.
 
     ``process`` is responsible for calling ``run.set_site_status`` on success.
-    """
 
-    for site in sites:
+    ``parallel=True`` (scripts whose ``process`` is safe to run for several sites at once)
+    runs up to ``site_workers`` sites at the same time in threads -- the work is mostly
+    waiting on the Sofar API / S3. ``process`` must then not change shared objects
+    without a lock (results collected for a shared file: add them under a lock and write
+    the file once after this call). Default: one site after the other, as before.
+    """
+    n = site_workers(run, workers, parallel)
+
+    def one(site) -> None:
         ctx = SiteContext(run, site.name)
 
         try:
@@ -208,6 +274,18 @@ def for_each_site(
             run.set_site_status(
                 site.name, "ERROR", f"stage={ctx.stage}  {type(e).__name__}: {e}"
             )
+
+    if n <= 1 or len(sites) <= 1:
+        for site in sites:
+            one(site)
+
+        return
+
+    run.workers = max(run.workers, n)
+    run.run_logger("workers").info(f"{len(sites)} sites, {n} at a time")
+
+    with ThreadPoolExecutor(max_workers=n, thread_name_prefix="site") as pool:
+        list(pool.map(one, sites))
 
 
 def run_script(
@@ -236,7 +314,7 @@ def run_script(
         exit_code = max(exit_code, 1)
 
     try:
-        write_heartbeat(script, exit_code, local_root, run.site_status)
+        write_heartbeat(script, exit_code, local_root, run.site_status, run.resources)
     except Exception:
         print("[ops] failed to write the heartbeat:", file=sys.stderr)
         traceback.print_exc()

@@ -50,6 +50,13 @@ def base_parser(description: str) -> argparse.ArgumentParser:
         action="store_true",
         help="do not send any email (buoy alerts or ops emails); still logged",
     )
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="sites processed at the same time (scripts that support it: sofar-raw, "
+        "sofar-proc, qc); default AUSWAVES_WORKERS_<SCRIPT>, else AUSWAVES_WORKERS, else 1",
+    )
 
     return p
 

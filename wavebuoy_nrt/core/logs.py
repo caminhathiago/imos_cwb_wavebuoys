@@ -20,6 +20,7 @@ import logging
 import socket
 import subprocess
 import sys
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,6 +28,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from wavebuoy_nrt.core import env, paths
+from wavebuoy_nrt.core.resources import ResourceMonitor, footer_text
 
 LOCAL_TZ = ZoneInfo("Australia/Perth")
 NAMESPACE = "wavebuoy_nrt"  # every module logger of the package (core, ingest, monitoring, auswaves)
@@ -201,6 +203,11 @@ class RunLog:
         self.debug_path = self.log_dir / f"{script}_{stamp}_debug.log"
 
         self.site_status: dict[str, tuple[str, str]] = {}
+        # sites may run in parallel (ops.for_each_site)
+        self._status_lock = threading.Lock()
+        self.workers = 1  # most sites processed at once (set by ops.for_each_site)
+        self.resources: dict = {}  # RAM / CPU summary, set by finish() (heartbeat)
+        self._monitor = ResourceMonitor().start()
         self.fatal = False
 
         # one hierarchy: run logger + every module logger in the package
@@ -278,7 +285,9 @@ class RunLog:
         if status not in _STATUS_LEVEL:
             raise ValueError(f"unknown site status {status!r}")
 
-        self.site_status[site] = (status, detail)
+        with self._status_lock:
+            self.site_status[site] = (status, detail)
+
         SiteLogger(self.logger, site, "summary").log(
             _STATUS_LEVEL[status],
             f"{status:<12} {detail}",
@@ -327,6 +336,11 @@ class RunLog:
         log.info(f"issues (WARNING+): {len(self._collector.issues)}")
         log.info(
             f"finished: {format_local(finished)} | duration: {(finished - self.started).total_seconds():.1f} s"
+        )
+        self.resources = self._monitor.stop()
+        log.info(
+            "resources: "
+            + footer_text(self.resources, self.workers, self._monitor.error)
         )
         log.info(f"exit code: {code}")
         log.info("=" * 80)

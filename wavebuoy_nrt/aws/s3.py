@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _MISSING_CODES = {"NoSuchKey", "404", "NotFound"}
+MAX_POOL_CONNECTIONS = 12  # >= 2 x ops.MAX_WORKERS
 
 
 class AusWavesS3:
@@ -40,6 +41,9 @@ class AusWavesS3:
             retries={"max_attempts": retries, "mode": "standard"},
             connect_timeout=connect_timeout,
             read_timeout=read_timeout,
+            # one client is shared by the site threads (core/ops.for_each_site); boto3's
+            # default pool of 10 connections would make more workers queue
+            max_pool_connections=MAX_POOL_CONNECTIONS,
         )
         session = boto3.Session(
             aws_access_key_id=aws_access_key_id

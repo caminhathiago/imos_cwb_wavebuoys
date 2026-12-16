@@ -405,7 +405,8 @@ def main(run: logs.RunLog, args) -> None:
         if not any(r.s3_ok is False or not r.local_ok for r in outcome["results"]):
             mark_late_days_done(late, storage)
 
-    for_each_site(run, sites, process)
+    # sites are independent (own raw / qc files): several at a time (--workers)
+    for_each_site(run, sites, process, workers=args.workers, parallel=True)
 
 
 if __name__ == "__main__":

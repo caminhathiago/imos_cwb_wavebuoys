@@ -308,7 +308,8 @@ def main(run: logs.RunLog, args) -> None:
         outcome = load(storage, site, tables, ctx.at("load"))
         report(run, site, storage, outcome, newest_data_time(tables, window))
 
-    for_each_site(run, sites, process)
+    # sites are independent (own Sofar client and files): several at a time (--workers)
+    for_each_site(run, sites, process, workers=args.workers, parallel=True)
 
 
 if __name__ == "__main__":

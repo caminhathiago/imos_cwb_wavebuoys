@@ -25,6 +25,7 @@ Usage: python auswaves-sofar-proc.py [-s Site ...] [--dry-run] [--no-email] [--a
 from __future__ import annotations
 
 import sys
+import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -151,6 +152,7 @@ def main(run: logs.RunLog, args) -> None:
         ),
     )
     state_updates: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    state_lock = threading.Lock()
 
     def process(site: Site, ctx) -> None:
         window = proc.plan_processing_window(
@@ -175,7 +177,8 @@ def main(run: logs.RunLog, args) -> None:
         candidate = proc.state_candidate(site, new, outcome, inputs.archive)
 
         if candidate:  # every run: catches up a state that a stopped run did not save
-            state_updates[(site.region, site.website_filename)].append(candidate)
+            with state_lock:  # sites may run in parallel
+                state_updates[(site.region, site.website_filename)].append(candidate)
 
         if new.empty and not (
             outcome.flags_updated or outcome.added or outcome.replaced
@@ -185,7 +188,9 @@ def main(run: logs.RunLog, args) -> None:
 
         proc.report(run, site, storage, new, sources, outcome)
 
-    for_each_site(run, sites, process)
+    # sites are independent (own files; state candidates collected under a lock and
+    # saved once below): several at a time (--workers)
+    for_each_site(run, sites, process, workers=args.workers, parallel=True)
     proc.save_state_updates(run, storage, state_updates, INSTRUMENT)
 
 

@@ -15,6 +15,7 @@ the latter has no request timeouts and cannot request streams individually.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -58,6 +59,20 @@ class SofarAPIError(RuntimeError):
         self.status = status
 
 
+# HTTP statuses retried by SofarClient._get (rate limit / temporary server errors), and
+# the waits between attempts (seconds; Retry-After wins, capped at RETRY_AFTER_MAX)
+RETRY_STATUS = {429, 502, 503, 504}
+RETRY_BACKOFF = (2, 5, 15)
+RETRY_AFTER_MAX = 60
+
+
+def _retry_after(response) -> float | None:
+    try:
+        return min(float(response.headers.get("Retry-After")), RETRY_AFTER_MAX)
+    except (TypeError, ValueError):
+        return None
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -70,14 +85,30 @@ class SofarClient:
         self.timeout = timeout
 
     def _get(self, endpoint: str, params: dict) -> dict:
-        response = self._session.get(
-            f"{BASE_URL}/{endpoint}", params=params, timeout=self.timeout
-        )
+        """GET with retries on rate limiting / temporary server errors (RETRY_STATUS):
+        wait Retry-After if the API sends it, else RETRY_BACKOFF[i] seconds."""
 
-        if response.status_code != 200:
-            raise SofarAPIError(endpoint, response.status_code, response.text)
+        for attempt in range(len(RETRY_BACKOFF) + 1):
+            response = self._session.get(
+                f"{BASE_URL}/{endpoint}", params=params, timeout=self.timeout
+            )
 
-        return response.json()
+            if response.status_code == 200:
+                return response.json()
+
+            if response.status_code not in RETRY_STATUS or attempt == len(
+                RETRY_BACKOFF
+            ):
+                break
+
+            wait = _retry_after(response) or RETRY_BACKOFF[attempt]
+            logger.info(
+                f"Sofar {endpoint} HTTP {response.status_code}; retry "
+                f"{attempt + 1}/{len(RETRY_BACKOFF)} in {wait:g} s"
+            )
+            time.sleep(wait)
+
+        raise SofarAPIError(endpoint, response.status_code, response.text)
 
     def _wave_data(
         self, spotter_id: str, start: datetime | str, end: datetime, streams: list[str]
