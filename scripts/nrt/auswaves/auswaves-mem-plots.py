@@ -1,14 +1,18 @@
-"""AusWaves -- MEM directional spectrum plots for every new spectrum (Sofar + Datawell).
+"""AusWaves -- MEM directional spectrum plots of each site's new spectra (Sofar + Datawell).
 
 Last step of the AusWaves chain. Port of MATLAB wavebuoy_tools make_MEM_plot.m (method and
 layout: wavebuoy_nrt/auswaves/mem.py); one JPG per spectrum at
 <region>/<site>/mem_plot/YYYY/MM/<site>_MEMplot_YYYYmmdd_HHMMUTC.jpg (S3 + local).
 
+Default: every spectrum newer than the site's latest plot, but at most --first-hours back
+(default 3 h). Older gaps in the plot history are NOT filled in -- that is the catch-up mode:
+  --catch-up  every spectrum of the last --hours without a plot, but never before the site's
+              oldest plot in that window (a site without any plot starts --first-hours back,
+              default 3 h, instead of plotting 48 h at once);
+  --start     every spectrum from this time without a plot (a backfill; implies catch-up).
+
 Per site (Sofar and Datawell sites of buoys_metadata.csv; OMC has no spectra), in order:
-  plan       window = last --hours (default 48 h, so late spectra are still plotted), but
-             never before the site's oldest plot in that window (a site without any plot
-             starts --first-hours back, default 3 h, instead of plotting 48 h at once);
-             --start overrides; the plots already archived in the window are listed;
+  plan       window (above); the plots already archived in the window are listed;
   EXTRACT    raw_data of the window: Sofar frequencyData + waves (HDR and embedded);
              Datawell 0xF20 / 0xF21 / 0xF28 / 0xF25 (monthly receiver copies);
   TRANSFORM  spectra -> one table row per time (Sofar: HDR records, embedded only where
@@ -21,7 +25,8 @@ Per site (Sofar and Datawell sites of buoys_metadata.csv; OMC has no spectra), i
   report     one status line per site in the run log.
 
 Usage: python auswaves-mem-plots.py [-s Site ...] [--instruments sofar datawell] [--hours 48]
-                                    [--first-hours 3] [--start ISO] [--dry-run] [--no-email]
+                                    [--catch-up] [--first-hours 3] [--start ISO]
+                                    [--dry-run] [--no-email]
 """
 
 from __future__ import annotations
@@ -98,16 +103,21 @@ def plan(storage: AusWavesStorage, site: Site, now: datetime, args, log) -> Plot
                 )
 
     in_window = sorted(t for t in existing if t >= window_start)
+    catch_up = bool(args.catch_up or args.start)
+    first = pd.Timestamp(now - timedelta(hours=args.first_hours))
 
     if args.start:
         start = window_start
+    elif not catch_up:  # newer than the latest plot, at most --first-hours back
+        start = max(first, in_window[-1]) if in_window else first
     elif in_window:
         start = max(window_start, in_window[0])
     else:
-        start = pd.Timestamp(now - timedelta(hours=args.first_hours))
+        start = first
 
     log.debug(
-        f"window from {start:%Y-%m-%d %H:%M} UTC; {len(in_window)} plot(s) already in it"
+        f"{'catch-up' if catch_up else 'new spectra'} from {start:%Y-%m-%d %H:%M} UTC; "
+        f"{len(in_window)} plot(s) already in the window"
     )
 
     return PlotWindow(start, existing)
@@ -320,18 +330,24 @@ def parse_args():
         "--hours",
         type=float,
         default=48,
-        help="plot spectra of the last N hours without a plot (default 48)",
+        help="catch-up: plot spectra of the last N hours without a plot (default 48)",
+    )
+    p.add_argument(
+        "--catch-up",
+        action="store_true",
+        help="fill every gap of the last --hours, not only spectra newer than the latest plot",
     )
     p.add_argument(
         "--first-hours",
         type=float,
         default=3,
-        help="a site without any plot in the window starts N hours back (default 3)",
+        help="new spectra are looked for at most N hours back (default 3); catch-up: a site "
+        "without any plot in the window starts there",
     )
     p.add_argument(
         "--start",
         default=None,
-        help="plot every spectrum from this time (ISO, UTC), e.g. a backfill",
+        help="plot every spectrum from this time (ISO, UTC), e.g. a backfill; implies --catch-up",
     )
 
     return p.parse_args()
