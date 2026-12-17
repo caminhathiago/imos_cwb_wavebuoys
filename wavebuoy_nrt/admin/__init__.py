@@ -6,4 +6,4 @@ buoys_<region>.csv; regional_metadata.csv (operating institutions) is read only
 raise it for every build given to people (MAJOR.MINOR.PATCH).
 """
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
